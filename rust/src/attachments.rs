@@ -162,9 +162,19 @@ pub(crate) fn project_images(
         escape(&rendered),
         entries.join("\n")
     );
-    let visible = chip
-        .replace_all(body, "")
+    let visible = if chip.replace_all(body, "").trim().is_empty() {
+        String::new()
+    } else {
+        chip.replace_all(body, |c: &regex::Captures| {
+            let item = by_ref[&c[2]];
+            let index = attachments
+                .iter()
+                .position(|a| a["id"] == item["id"])
+                .expect("verified attachment");
+            format!("[Attached image #{}]", index + 1)
+        })
         .trim_end_matches([' ', '\t'])
-        .to_owned();
+        .to_owned()
+    };
     Some((rendered, visible))
 }

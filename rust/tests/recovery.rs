@@ -101,7 +101,8 @@ assert receive(b"\r")==b"\r"
 if os.path.exists("submitted.fixture"):
  head,tail,sid=open("submitted.fixture").read().splitlines()
  final=3 if os.path.exists("gap.fixture") else 2
- show("\r\n".join([head,"T3-SESSION "+sid,"T3-PART 1 MORE","FIRST-PROGRESS",tail,head,"T3-SESSION "+sid,f"T3-PART {final} FINAL","FINAL-RESULT",tail]))
+ middle=[head,"T3-SESSION "+sid,"T3-PART 2 MORE","LATE-SECOND",tail] if os.path.exists("filled.fixture") else []
+ show("\r\n".join([head,"T3-SESSION "+sid,"T3-PART 1 MORE","FIRST-PROGRESS",tail,*middle,head,"T3-SESSION "+sid,f"T3-PART {final} FINAL","FINAL-RESULT",tail]))
  # Readback must never submit another request.
  time.sleep(10)
  raise SystemExit(0)
@@ -169,6 +170,10 @@ fn automatic_recovery_only_emits_missing_suffix_and_refuses_gaps() {
         );
         assert!(root.path().join("submitted.fixture").exists());
         if gap {
+            assert!(
+                engine.store.state.read_active().is_some(),
+                "Missing part 2, yet active marker removed"
+            );
             message(&engine.store, "two", "dots recover", "user");
             let mut recovered = vec![];
             engine
@@ -187,6 +192,33 @@ fn automatic_recovery_only_emits_missing_suffix_and_refuses_gaps() {
                 .unwrap();
             assert!(recovered[0].contains("Missing reply part 2"));
             assert!(recovered[0].contains("FINAL-RESULT"));
+            assert!(engine.store.state.read_active().is_some());
+            fs::write(root.path().join("filled.fixture"), "").unwrap();
+            message(&engine.store, "three", "dots recover", "user");
+            let dispatched = AtomicBool::new(false);
+            recovered.clear();
+            engine
+                .execute(
+                    Execution {
+                        session: S,
+                        cwd: root.path(),
+                        prompt: prompt("dots recover"),
+                        logical: true,
+                        suggest: false,
+                        cancel: &cancel,
+                        dispatch: &dispatched,
+                    },
+                    &mut |p| recovered.push(p.body),
+                )
+                .unwrap();
+            assert!(!dispatched.load(Ordering::Acquire));
+            assert_eq!(recovered.len(), 1);
+            assert!(
+                recovered[0].contains("FIRST-PROGRESS\n\nLATE-SECOND\n\nFINAL-RESULT"),
+                "{recovered:?}"
+            );
+            assert!(engine.store.state.read_active().is_none());
+            assert!(!engine.unresolved_delivery(S));
         }
     }
 }

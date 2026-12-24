@@ -9,18 +9,18 @@ This independent project is unaffiliated with OpenAI. It requires [ChatGPT for m
 
 ## Install
 
-Download the [v0.4.0 release](https://github.com/yahoohung/dots-acp/releases/tag/v0.4.0) for your Mac, or inspect and run the installer below. It checks the archive digest and Apple signing identity before installing into `~/.local/bin`.
+Download the [v0.4.1 release](https://github.com/yahoohung/dots-acp/releases/tag/v0.4.1) for your Mac, or inspect and run the installer below. It checks the archive digest and Apple signing identity before installing into `~/.local/bin`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.4.0/install.sh -o install-dots-acp.sh
+curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.4.1/install.sh -o install-dots-acp.sh
 sh install-dots-acp.sh
 ~/.local/bin/dots-acp --version
 ```
 
 | Mac | Archive | Verification |
 | --- | --- | --- |
-| Apple silicon | [darwin-aarch64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.0/dots-acp-0.4.0-darwin-aarch64.tar.gz) | Native macOS |
-| Intel | [darwin-x86_64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.0/dots-acp-0.4.0-darwin-x86_64.tar.gz) | Tested under Rosetta on Apple silicon |
+| Apple silicon | [darwin-aarch64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-aarch64.tar.gz) | Native macOS |
+| Intel | [darwin-x86_64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-x86_64.tar.gz) | Tested under Rosetta on Apple silicon |
 
 Both executables are Developer ID signed and notarized by Apple. Native service availability depends on the installed ChatGPT app. [OpenAI lists January 15, 2027 as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-using-the-chatgpt-macos-app).
 

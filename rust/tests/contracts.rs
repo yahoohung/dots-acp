@@ -515,6 +515,30 @@ fn image_only_t3_message_reports_nonempty_text_requirement() {
         )
         .unwrap_err();
     assert_eq!(err, "Dots CLI requires nonempty text.");
+
+    // The same verified attachment with surrounding user text retains its slot.
+    let mut payload = payload;
+    payload["text"] = json!("before ![photo](t3-context://v1/image/ref1) after");
+    db.execute(
+        "UPDATE orchestration_v2_projection_messages SET payload_json=? WHERE message_id='img-msg'",
+        [payload.to_string()],
+    )
+    .unwrap();
+    let receipt = store
+        .claim(
+            S,
+            &prompt::Prompt {
+                text: payload["text"].as_str().unwrap().into(),
+                images: vec![prompt::Image {
+                    mime: "image/png".into(),
+                    bytes: png.to_vec(),
+                }],
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(receipt.body, "before [Attached image #1] after");
+    assert_eq!(store.prepare_body(&receipt, true).unwrap(), receipt.body);
 }
 
 #[test]

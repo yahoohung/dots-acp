@@ -39,6 +39,20 @@ impl Backend for Fixture {
             dispatch: dispatched,
             ..
         } = execution;
+        if prompt.text == "review pre-submit" {
+            emit(Part {
+                index: Some(1),
+                final_part: false,
+                body: "preflight".into(),
+            });
+            for _ in 0..50 {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("cancelled in preflight".into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::write(cwd.join("simulated-submit"), "sent").unwrap();
+        }
         if prompt.text == "hold before dispatch" {
             while !cancel.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(10));
@@ -882,4 +896,99 @@ fn invalid_or_secret_bearing_mcp_handshake_fails_without_disclosure() {
         assert!(!r.to_string().contains("fixture-secret"));
     }
     assert!(!c.session(tmp.path()).is_empty());
+}
+#[test]
+fn review_ordinary_marker_as_text() {
+    let mut c = Client::new(true, false);
+    c.request(1, "initialize", json!({"protocolVersion":1}));
+    c.read();
+    let s = c.session(Path::new("/"));
+    c.prompt(
+        2,
+        &s,
+        "Example identifier MCP-0123456789abcdef0123456789abcdef in docs",
+    );
+    let r = c.read();
+    assert_eq!(r["method"], "session/update", "{r}");
+    assert!(r["params"]["update"]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("MCP-0123456789abcdef0123456789abcdef in docs"));
+    assert_eq!(c.read()["result"]["stopReason"], "end_turn");
+    c.prompt(
+        3,
+        &s,
+        r#"MCP-0123456789abcdef0123456789abcdef {"server":"stale","tool":"lookup","arguments":{}}"#,
+    );
+    let r = c.read();
+    assert_eq!(r["error"]["code"], -32603);
+    assert!(!r.to_string().contains("0123456789abcdef"));
+}
+#[test]
+fn review_cancel_while_connecting_unrelated_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::new(true, false);
+    c.request(1, "initialize", json!({"protocolVersion":1}));
+    c.read();
+    let s = c.session(tmp.path());
+    c.prompt(3, &s, "review pre-submit");
+    c.read();
+    let start = std::time::Instant::now();
+    c.request(4,"session/new",json!({"cwd":"/","mcpServers":[{"name":"slow","command":"/bin/sleep","args":["1"],"env":[]}]}));
+    for id in 5..10 {
+        c.request(id, "unknown/queued", json!({}));
+    }
+    c.cancel(&s);
+    let mut elapsed = None;
+    for _ in 0..3 {
+        let r = c.read();
+        if r["id"] == 3 {
+            assert_eq!(r["result"]["stopReason"], "cancelled");
+            elapsed = Some(start.elapsed());
+            break;
+        }
+    }
+    assert!(elapsed.is_some_and(|d| d < Duration::from_millis(900)));
+    assert!(
+        !tmp.path().join("simulated-submit").exists(),
+        "cancel was sent at preflight but mock reached dispatch; result at {:?}",
+        elapsed
+    );
+}
+
+#[test]
+fn cancellation_during_prompt_auth_prevents_backend_execution() {
+    use std::sync::{atomic::AtomicUsize, mpsc};
+    struct SlowAuth(AtomicUsize, mpsc::Sender<()>);
+    impl Backend for SlowAuth {
+        fn auth_methods(&self, _: &Value) -> Value {
+            json!([])
+        }
+        fn auth_status(&self) -> Option<&'static str> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 1 {
+                self.1.send(()).unwrap();
+                thread::sleep(Duration::from_millis(250));
+            }
+            Some("chatgpt")
+        }
+        fn known_session(&self, _: &str) -> bool {
+            false
+        }
+        fn execute(
+            &self,
+            _: Execution<'_>,
+            _: &mut dyn FnMut(Part),
+        ) -> Result<Option<String>, String> {
+            panic!("cancelled during auth, backend must not run")
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let mut c = Client::with_backend(true, false, Arc::new(SlowAuth(AtomicUsize::new(0), tx)));
+    c.request(1, "initialize", json!({"protocolVersion":1}));
+    c.read();
+    let s = c.session(Path::new("/"));
+    c.prompt(3, &s, "cancel during login check");
+    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    c.cancel(&s);
+    assert_eq!(c.read()["result"]["stopReason"], "cancelled");
 }

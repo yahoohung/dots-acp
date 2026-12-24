@@ -58,8 +58,10 @@ pub struct NativeTransport {
     pub isolated_profile: Option<PathBuf>,
 }
 struct Terminal {
-    child: Box<dyn Child + Send + Sync>,
+    // Rust drops fields in declaration order. Release the PTY master before
+    // reaping the child so shutdown cannot wait on unread terminal output.
     io: PtyIo,
+    _process: NativeProcess,
 }
 impl Terminal {
     fn start(cli: &Path, cwd: &Path, profile: Option<&Path>) -> Result<Self, Failure> {
@@ -102,7 +104,10 @@ impl Terminal {
         let io = PtyIo::new(pair.master).map_err(|_| fail())?;
         let child = pair.slave.spawn_command(cmd).map_err(|_| fail())?;
         drop(pair.slave);
-        Ok(Self { child, io })
+        Ok(Self {
+            io,
+            _process: NativeProcess(Some(child)),
+        })
     }
     fn write(&mut self, bytes: &[u8], cancel: &AtomicBool) -> io::Result<()> {
         self.io.write(bytes, cancel)
@@ -439,10 +444,27 @@ fn confirm_images(
     }
     Ok(())
 }
-impl Drop for Terminal {
+struct NativeProcess(Option<Box<dyn Child + Send + Sync>>);
+
+impl Drop for NativeProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // portable-pty escalates SIGHUP to SIGKILL after a short grace period.
+        // macOS may still be tearing down the process. Never hold the shared
+        // terminal lock or delay the ACP response on a blocking waitpid.
+        let _ = child.kill();
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = std::thread::Builder::new()
+                .name("dots-reaper".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -662,6 +684,13 @@ impl NativeTransport {
                 50,
                 "Draft was not submitted; nothing was sent.",
             ));
+        }
+        if receipt.journal == self.state.journal() {
+            crate::journal::record_dispatch(receipt).map_err(|_| {
+                Failure::after(
+                    "Could not persist submit evidence; delivery unconfirmed. Nothing was resent.",
+                )
+            })?;
         }
         let deadline = Instant::now() + policy.hard_limit;
         let mut capture = Capture::default();
@@ -965,5 +994,45 @@ mod live_native_probe {
         )
         .expect("both image chips remain; never submitted");
         println!("native two-image draft verified; no submit");
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+    use portable_pty::{ChildKiller, ExitStatus};
+    use std::{sync::mpsc, thread};
+
+    #[derive(Debug, Clone)]
+    struct Exiting(mpsc::Sender<thread::ThreadId>);
+    impl ChildKiller for Exiting {
+        fn kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(self.clone())
+        }
+    }
+    impl Child for Exiting {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.0.send(thread::current().id()).unwrap();
+            Ok(ExitStatus::with_exit_code(0))
+        }
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[test]
+    fn slow_native_exit_is_reaped_outside_the_turn() {
+        let (tx, rx) = mpsc::channel();
+        drop(NativeProcess(Some(Box::new(Exiting(tx)))));
+        assert_ne!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            thread::current().id()
+        );
     }
 }

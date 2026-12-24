@@ -71,11 +71,12 @@ pub(crate) struct Job<W: Write> {
     pub t3: bool,
 }
 
-fn contains_tool_marker(text: &str) -> bool {
+fn contains_tool_envelope(text: &str) -> bool {
     text.split("MCP-").skip(1).any(|tail| {
         tail.as_bytes()
             .get(..32)
             .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+            && tail[32..].trim_start().starts_with('{')
     })
 }
 
@@ -206,7 +207,7 @@ impl<W: Write> Job<W> {
                 }
                 // Never emit a stale nonce (including explicit history readback),
                 // or execute a fragmented or contradictory tool request.
-                if call.is_some() || contains_tool_marker(&part.body) {
+                if call.is_some() || (use_tools && part.body.contains(marker.trim_end())) || contains_tool_envelope(&part.body) {
                     failure = Some("Unusable or recovered MCP request. No tool was run.".into());
                     return;
                 }

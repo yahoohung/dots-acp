@@ -97,6 +97,7 @@ pub fn extract(parts: &Value) -> Result<Prompt, &'static str> {
         .ok_or("Unsupported prompt; nothing was sent.")?;
     let mut words = Vec::new();
     let mut images = Vec::new();
+    let mut positions = Vec::new();
     let mut total = 0usize;
     for p in parts {
         match p["type"].as_str() {
@@ -137,6 +138,7 @@ pub fn extract(parts: &Value) -> Result<Prompt, &'static str> {
                 {
                     return Err("Invalid image or attachment limit exceeded; nothing was sent.");
                 }
+                positions.push(words.len());
                 images.push(Image {
                     mime: mime.into(),
                     bytes,
@@ -145,10 +147,25 @@ pub fn extract(parts: &Value) -> Result<Prompt, &'static str> {
             _ => return Err("Only local PNG or JPEG attachments are supported; nothing was sent."),
         }
     }
-    Ok(Prompt {
-        text: extract_text(&words)?,
-        images,
-    })
+    let mut text = extract_text(&words)?;
+    // The native CLI stages attachments separately. Keep the original slot
+    // of every image whenever any image precedes visible text.
+    if words.len() == 2 && words[1].starts_with(RUNTIME_PREFIX) {
+        words.truncate(1);
+    }
+    if positions.first().is_some_and(|&i| i < words.len()) {
+        if words.len() == 1 {
+            words[0] = text;
+        }
+        for (index, pos) in positions.into_iter().enumerate().rev() {
+            words.insert(
+                pos.min(words.len()),
+                format!("[Attached image #{}]", index + 1),
+            );
+        }
+        text = words.join("\n");
+    }
+    Ok(Prompt { text, images })
 }
 
 // Replay only validated content. Client-specific metadata and the T3

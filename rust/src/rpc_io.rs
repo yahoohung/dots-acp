@@ -60,14 +60,21 @@ impl<W: Write> Output<W> {
     }
 }
 
+type Frame<T> = (io::Result<T>, Option<mpsc::Sender<()>>);
+
 /// Read frames on a bounded channel so a failed writer is observed even if
 /// the client leaves stdin open. The only blocked thread is the reader;
 /// when the process exits its OS descriptor closes.
-pub fn input_frames<R: BufRead + Send + 'static>(
+pub fn input_frames<R: BufRead + Send + 'static, T: Send + 'static>(
     mut input: R,
     max: usize,
-) -> Receiver<io::Result<Vec<u8>>> {
-    let (tx, rx) = mpsc::sync_channel(1);
+    decode: impl Fn(Vec<u8>) -> Option<T> + Send + 'static,
+) -> Receiver<Frame<T>> {
+    // Leave room for small pipelined requests ahead of a control frame.
+    // Only one large payload may wait in the channel at a time. Dropping
+    // its sender on dequeue releases the reader for the next large frame.
+    let (tx, rx) = mpsc::sync_channel(64);
+    let mut large: Option<Receiver<()>> = None;
     thread::spawn(move || loop {
         let mut raw = Vec::new();
         let result = (&mut input)
@@ -78,7 +85,22 @@ pub fn input_frames<R: BufRead + Send + 'static>(
             Ok(bytes) => bytes.is_empty() || bytes.len() > max,
             Err(_) => true,
         };
-        if tx.send(result).is_err() || stop {
+        let guard = if result.as_ref().is_ok_and(|b| b.len() > 65536) {
+            if let Some(previous) = large.take() {
+                let _ = previous.recv();
+            }
+            let (release, wait) = mpsc::channel();
+            large = Some(wait);
+            Some(release)
+        } else {
+            None
+        };
+        let frame = match result {
+            Ok(bytes) if bytes.is_empty() => break,
+            Ok(bytes) => decode(bytes).map(Ok),
+            Err(e) => Some(Err(e)),
+        };
+        if frame.is_some_and(|f| tx.send((f, guard)).is_err()) || stop {
             break;
         }
     });

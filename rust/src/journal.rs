@@ -18,6 +18,7 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS sent(message_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS receipts(run_id TEXT PRIMARY KEY,thread_id TEXT,head TEXT,tail TEXT,created INTEGER);
 CREATE TABLE IF NOT EXISTS receipt_session_scopes(run_id TEXT PRIMARY KEY,session_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dispatched(run_id TEXT PRIMARY KEY REFERENCES receipts(run_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS receipts_thread ON receipts(thread_id,created DESC);
 CREATE TABLE IF NOT EXISTS reply_parts(run_id TEXT,part INTEGER,final INTEGER,body TEXT,PRIMARY KEY(run_id,part)) WITHOUT ROWID;
 "#;
@@ -63,7 +64,8 @@ fn journal_db(path: &Path) -> Result<Connection, Failure> {
     private_open(path, true, true, false).map_err(err)?;
     let db = Connection::open(path).map_err(err)?;
     db.busy_timeout(Duration::from_millis(1000)).map_err(err)?;
-    db.execute_batch("PRAGMA synchronous=FULL;").map_err(err)?;
+    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        .map_err(err)?;
     Ok(db)
 }
 pub(crate) fn reserve(
@@ -199,6 +201,17 @@ pub(crate) fn reserve_standalone(
     result.correlation = Some(c);
     Ok(result)
 }
+// Only a successful submit write creates this evidence. It does not prove
+// remote delivery. The active marker also covers a crash before this commit.
+pub(crate) fn record_dispatch(receipt: &Receipt) -> Result<(), Failure> {
+    let db = journal_db(&receipt.journal)?;
+    db.execute(
+        "INSERT OR IGNORE INTO dispatched(run_id) VALUES (?)",
+        [&receipt.run],
+    )
+    .map_err(err)?;
+    Ok(())
+}
 pub fn record(receipt: &Receipt, part: &Part) -> Result<(), Failure> {
     record_batch(receipt, std::slice::from_ref(part)).map(|_| ())
 }
@@ -237,11 +250,11 @@ pub fn record_batch(receipt: &Receipt, parts: &[Part]) -> Result<bool, Failure> 
             }
         }
     }
-    let (last, final_index, finals): (Option<u16>, Option<u16>, u32) = tx
+    let (last, final_index, finals, count, first): (Option<u16>, Option<u16>, u32, u32, Option<u16>) = tx
         .query_row(
-            "SELECT MAX(part),MAX(CASE WHEN final=1 THEN part END),COUNT(CASE WHEN final=1 THEN 1 END) FROM reply_parts WHERE run_id=?",
+            "SELECT MAX(part),MAX(CASE WHEN final=1 THEN part END),COUNT(CASE WHEN final=1 THEN 1 END),COUNT(*),MIN(part) FROM reply_parts WHERE run_id=?",
             [&receipt.run],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .map_err(err)?;
     if finals > 1 || (finals == 1 && last != final_index) {
@@ -251,17 +264,56 @@ pub fn record_batch(receipt: &Receipt, parts: &[Part]) -> Result<bool, Failure> 
         );
     }
     tx.commit().map_err(err)?;
-    Ok(finals == 1)
+    Ok(finals == 1 && first == Some(1) && last.map(u32::from) == Some(count))
 }
-/// Readback can finish normally while the native reply is still missing.
-/// Never apply a different session's marker to the current conversation.
-pub(crate) fn owns_marker(db: &Path, session: &str, marker: &Correlation) -> Result<bool, Failure> {
-    read_db(db)?.query_row(
-        "SELECT EXISTS(SELECT 1 FROM receipts r JOIN receipt_session_scopes s ON r.run_id=s.run_id
-         WHERE s.session_id=? AND r.head=? AND r.tail=?)",
-        params![session, marker.head, marker.tail],
+// A terminal fragment on its own is insufficient when earlier parts
+// are missing. Use the same completion rule for selection and resume.
+const INCOMPLETE: &str = "NOT EXISTS(SELECT 1 FROM reply_parts p WHERE p.run_id=r.run_id
+    GROUP BY p.run_id HAVING MIN(part)=1 AND COUNT(*)=MAX(part)
+    AND SUM(final)=1 AND MAX(CASE WHEN final=1 THEN part END)=MAX(part))";
+
+fn has_table(db: &Connection, table: &str) -> Result<bool, Failure> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+        [table],
         |r| r.get(0),
-    ).map_err(err)
+    )
+    .map_err(err)
+}
+
+/// The shared terminal marker may have moved to a different session since
+/// the submit. Retain uncertainty until that session's own reply is complete.
+pub(crate) fn unresolved(
+    path: &Path,
+    session: &str,
+    marker: Option<&Correlation>,
+) -> Result<bool, Failure> {
+    if !path.exists() {
+        return Ok(marker.is_some());
+    }
+    let db = read_db(path)?;
+    if !has_table(&db, "receipt_session_scopes")? {
+        return Ok(marker.is_some());
+    }
+    let pending = if has_table(&db, "dispatched")? {
+        "EXISTS(SELECT 1 FROM dispatched d WHERE d.run_id=r.run_id)"
+    } else {
+        "0"
+    };
+    db.query_row(
+        &format!(
+        "SELECT EXISTS(SELECT 1 FROM receipts r JOIN receipt_session_scopes s ON r.run_id=s.run_id
+         WHERE s.session_id=? AND ((r.head=? AND r.tail=?) OR
+          (r.created>=? AND {pending} AND {INCOMPLETE})))"),
+        params![
+            session,
+            marker.map(|m| &m.head),
+            marker.map(|m| &m.tail),
+            now() - 7 * 86400
+        ],
+        |r| r.get(0),
+    )
+    .map_err(err)
 }
 
 pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Part>)>, Failure> {
@@ -269,37 +321,68 @@ pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Pa
         return Ok(None);
     }
     let db = read_db(&receipt.journal)?;
-    let exists: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='receipts')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    if !exists {
+    if !has_table(&db, "receipts")? {
         return Ok(None);
     }
-    let row=db.query_row("SELECT run_id,head,tail FROM receipts WHERE thread_id=? AND created>=? AND (?=0 OR run_id=?) ORDER BY created DESC,rowid DESC LIMIT 1",params![receipt.thread,now()-7*86400,exact,receipt.run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional().map_err(err)?;
-    let Some((run, head, tail)) = row else {
-        return Ok(None);
+    // Old journals may have no scope or dispatch table. Never infer a
+    // logical session from a thread alone, even after a provider rebind.
+    let scope = if has_table(&db, "receipt_session_scopes")? {
+        "receipt_session_scopes"
+    } else {
+        "(SELECT NULL AS session_id,NULL AS run_id)"
     };
-    let has_scope: bool = db
+    let sent = if has_table(&db, "dispatched")? {
+        "dispatched"
+    } else {
+        "(SELECT NULL AS run_id)"
+    };
+    let state = crate::state::State {
+        root: receipt
+            .journal
+            .parent()
+            .ok_or("Invalid receipt path")?
+            .to_owned(),
+    };
+    let active = state.read_active();
+    // Both interpolated fragments are fixed schema constants. Only matching
+    // receipts with evidence are eligible for a user-initiated readback.
+    let sql = format!(
+        "SELECT r.run_id,r.head,r.tail,s.session_id
+        FROM receipts r LEFT JOIN {scope} s ON s.run_id=r.run_id
+        LEFT JOIN {sent} d ON d.run_id=r.run_id
+        WHERE r.thread_id=?1 AND r.created>=?2 AND s.session_id IS ?3
+          AND (?4=0 OR r.run_id=?5)
+          AND (?4 OR (r.head=?6 AND r.tail=?7) OR d.run_id IS NOT NULL
+               OR EXISTS(SELECT 1 FROM reply_parts p WHERE p.run_id=r.run_id))
+        ORDER BY (r.head=?6 AND r.tail=?7) DESC,
+          {INCOMPLETE} DESC,
+          r.created DESC,r.rowid DESC LIMIT 1"
+    );
+    let row = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='receipt_session_scopes')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    let session = if has_scope {
-        db.query_row(
-            "SELECT session_id FROM receipt_session_scopes WHERE run_id=?",
-            [&run],
-            |r| r.get::<_, String>(0),
+            &sql,
+            params![
+                receipt.thread,
+                now() - 7 * 86400,
+                receipt.session,
+                exact,
+                receipt.run,
+                active.as_ref().map(|c| &c.head),
+                active.as_ref().map(|c| &c.tail)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
         )
         .optional()
-        .map_err(err)?
-    } else {
-        None
+        .map_err(err)?;
+    let Some((run, head, tail, session)) = row else {
+        return Ok(None);
     };
     let mut stmt = db
         .prepare("SELECT part,final,body FROM reply_parts WHERE run_id=? ORDER BY part")

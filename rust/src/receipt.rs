@@ -358,6 +358,7 @@ impl Store {
                 authorization: Some(authorization),
             };
             if result.body.trim().eq_ignore_ascii_case("dots recover") && attachments.is_empty() {
+                result.session = logical.then(|| session.to_owned());
                 result.recover = true;
                 return Ok(result);
             }
@@ -389,6 +390,7 @@ impl Store {
             authorization: None,
         };
         if result.body.trim().eq_ignore_ascii_case("dots recover") && prompt.images.is_empty() {
+            result.session = logical.then(|| session.to_owned());
             result.recover = true;
             return Ok(result);
         }

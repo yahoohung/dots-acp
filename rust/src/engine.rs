@@ -117,10 +117,19 @@ impl NativeEngine {
         exact: bool,
     ) -> Result<Option<String>, String> {
         let Some((original, mut recorded)) = receipt::recover(request, exact)? else {
-            return Ok((!exact).then(||"Dot reply status unknown: no recoverable request was recorded in this T3 conversation. Nothing was resent.".into()));
+            if !exact
+                && self
+                    .transport
+                    .state
+                    .acquire(cancel, std::time::Instant::now(), false)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+            {
+                return Err("Shared Dot terminal is busy. Try dots recover again once idle; nothing was resent.".into());
+            }
+            return Ok((!exact).then(||"Dot reply status unknown: no recoverable request was recorded in this session. Nothing was resent.".into()));
         };
         let mut added = Vec::new();
-        if recorded.iter().any(|part| part.final_part) {
+        if recovery::complete(&recorded) {
             // A crash may have occurred after committing FINAL but before
             // removing the active marker. Reconcile only the exact receipt.
             self.transport
@@ -139,19 +148,18 @@ impl NativeEngine {
                     }
                     // Commit the complete snapshot or nothing; do not clear
                     // the active marker before durable, validated evidence.
-                    let has_final =
-                        receipt::record_batch(&original, &normalized).map_err(|_| {
-                            Failure::after(
-                                "Could not persist coherent recovered reply; delivery unconfirmed.",
-                            )
-                        })?;
+                    let complete = receipt::record_batch(&original, &normalized).map_err(|_| {
+                        Failure::after(
+                            "Could not persist coherent recovered reply; delivery unconfirmed.",
+                        )
+                    })?;
                     for part in normalized {
                         if !recorded.iter().any(|saved| saved.index == part.index) {
                             added.push(part.clone());
                             recorded.push(part);
                         }
                     }
-                    Ok(has_final)
+                    Ok(complete)
                 })
                 .map_err(|failure| failure.message.to_string())?;
         }
@@ -215,10 +223,12 @@ impl Backend for NativeEngine {
         )
     }
     fn unresolved_delivery(&self, session: &str) -> bool {
-        self.store.state.read_active().is_some_and(|active| {
-            crate::journal::owns_marker(&self.store.state.journal(), session, &active)
-                .unwrap_or(true)
-        })
+        crate::journal::unresolved(
+            &self.store.state.journal(),
+            session,
+            self.store.state.read_active().as_ref(),
+        )
+        .unwrap_or(true)
     }
     fn has_remote_work(&self) -> bool {
         true

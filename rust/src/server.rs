@@ -117,6 +117,19 @@ fn accepts_suggestions(p: &Map<String, Value>) -> bool {
     })
 }
 
+// Bind a notification to the current queue head once. A finishing head
+// consumes the notification too, so it cannot cancel the next turn.
+fn cancel_current(active: &Active, sid: &str) -> bool {
+    let turns = active.0.lock().unwrap();
+    let Some(turn) = turns.get(sid).and_then(VecDeque::front) else {
+        return false;
+    };
+    if !turn.finishing.load(Ordering::Acquire) {
+        turn.cancel.store(true, Ordering::Release);
+    }
+    true
+}
+
 // A response can reach the client just before the worker releases its slot.
 // Wait only for that handoff, never for a running or queued prompt.
 fn busy(active: &Active, sid: &str) -> bool {
@@ -136,6 +149,7 @@ fn run_turn<W: Write>(
     id: Option<Value>,
     prompt: Prompt,
     parts: Vec<Value>,
+    methods: Value,
 ) {
     let sid = job.sid.clone();
     let turn = &job.turn;
@@ -144,6 +158,12 @@ fn run_turn<W: Write>(
         while !Arc::ptr_eq(turn, &turns[&sid][0]) {
             turns = active.1.wait(turns).unwrap();
         }
+    }
+    if !turn.cancel.load(Ordering::Acquire)
+        && !check_auth(job.backend.as_ref(), &job.out, id.clone(), &methods)
+    {
+        finish_turn(&active, &sid);
+        return;
     }
     let result = job.execute(prompt, &parts);
     turn.finishing.store(true, Ordering::Release);
@@ -197,11 +217,15 @@ fn run_turn<W: Write>(
         }
     }
     drop(job);
+    finish_turn(&active, &sid);
+}
+
+fn finish_turn(active: &Active, sid: &str) {
     let mut turns = active.0.lock().unwrap();
-    let queue = turns.get_mut(&sid).unwrap();
+    let queue = turns.get_mut(sid).unwrap();
     queue.pop_front();
     if queue.is_empty() {
-        turns.remove(&sid);
+        turns.remove(sid);
     }
     active.1.notify_all();
 }
@@ -231,7 +255,6 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
     shutdown: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let out = Arc::new(Output::new(output));
-    let frames = rpc_io::input_frames(input, MAX_RPC);
     let mut input_error = None;
     let active: Active = Arc::new((Mutex::new(HashMap::new()), Condvar::new()));
     let mut sessions: HashMap<String, Arc<Session>> = HashMap::new();
@@ -240,6 +263,41 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
             .map_err(|_| io::Error::other("Cannot open private ACP history"))?,
     );
     let permissions = Arc::new(Permissions::default());
+    // Session setup can block on authentication or an MCP handshake.
+    // Resolve live controls on the reader, retaining FIFO for notifications
+    // that may follow a prompt the dispatcher has not registered yet.
+    let controls = active.clone();
+    let pending = permissions.clone();
+    let frames = rpc_io::input_frames(input, MAX_RPC, move |raw| {
+        if raw.len() > MAX_RPC {
+            return Some(Err(Fault::new(
+                -32600,
+                "ACP message exceeds transport limit",
+                Value::Null,
+            )));
+        }
+        let value = match rpc::unique_json(&raw) {
+            Ok(v) => v,
+            Err(f) => return Some(Err(f)),
+        };
+        if pending.resolve(&value) {
+            return None;
+        }
+        let request = rpc::request(value);
+        if let Ok(r) = &request {
+            if r.method == "session/cancel"
+                && r.id.is_none()
+                && r.object_params()
+                    .ok()
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|sid| cancel_current(&controls, sid))
+            {
+                return None;
+            }
+        }
+        Some(request)
+    });
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     let mut initialized = false;
     let mut t3 = false;
@@ -250,38 +308,20 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
         if out.failed() || shutdown.load(Ordering::Acquire) {
             break;
         }
-        let raw = match frames.recv_timeout(Duration::from_millis(100)) {
-            Ok(Ok(raw)) => raw,
-            Ok(Err(error)) => {
+        let frame = match frames.recv_timeout(Duration::from_millis(100)) {
+            Ok((Ok(frame), _)) => frame,
+            Ok((Err(error), _)) => {
                 input_error = Some(error);
                 break;
             }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        if out.failed() || shutdown.load(Ordering::Acquire) || raw.is_empty() {
+        if out.failed() || shutdown.load(Ordering::Acquire) {
             break;
         }
-        let n = raw.len();
-        if n > MAX_RPC {
-            error(
-                &out,
-                Some(Value::Null),
-                -32600,
-                "ACP message exceeds transport limit",
-                None,
-            );
-            break;
-        }
-        let req = match rpc::unique_json(&raw).and_then(|value| {
-            if permissions.resolve(&value) {
-                Ok(None)
-            } else {
-                rpc::request(value).map(Some)
-            }
-        }) {
-            Ok(Some(r)) => r,
-            Ok(None) => continue,
+        let req = match frame {
+            Ok(r) => r,
             Err(f) => {
                 fault(&out, f);
                 continue;
@@ -521,13 +561,8 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
                 if req.method == "session/cancel" {
                     if id.is_some() {
                         error(&out, id, -32600, "session/cancel is a notification", None);
-                    } else if let Some(queue) = active.0.lock().unwrap().get(session) {
-                        // Cancel only the active turn. Queued inputs have their own identity.
-                        if let Some(turn) = queue.front() {
-                            if !turn.finishing.load(Ordering::Acquire) {
-                                turn.cancel.store(true, Ordering::Release);
-                            }
-                        }
+                    } else {
+                        cancel_current(&active, session);
                     }
                     continue;
                 }
@@ -541,9 +576,6 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
                     >= 64
                 {
                     error(&out, id, -32603, "Too many active or queued turns", None);
-                    continue;
-                }
-                if !check_auth(backend.as_ref(), &out, id.clone(), &methods) {
                     continue;
                 }
                 let prompt = match p.get("prompt").map(prompt::extract) {
@@ -583,8 +615,9 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
                     t3: opts.t3_compat,
                 };
                 let active = active.clone();
+                let methods = methods.clone();
                 workers.push(thread::spawn(move || {
-                    run_turn(active, job, id, prompt, parts)
+                    run_turn(active, job, id, prompt, parts, methods)
                 }));
             }
             _ => error(&out, id, -32601, "Method not supported", None),
