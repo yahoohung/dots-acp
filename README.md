@@ -5,9 +5,22 @@
 
 **Dots ACP is an unofficial, independently developed adapter. This project is not affiliated with or endorsed by OpenAI.**
 
-Connect T3 Code or any other [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) client to OpenAI Dots on macOS. Dots ACP runs on your Mac. It receives requests over ACP v1 stdio and forwards them to the Dot CLI included with ChatGPT for Mac.
+Use OpenAI Dots on macOS with T3 Code or another [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) client. Dots ACP runs on your Mac, accepts ACP v1 requests over stdio, and forwards them to the Dot CLI included with ChatGPT for Mac.
 
-[Install](#install) · [Connect a client](#connect-a-client) · [Troubleshoot](#troubleshooting) · [Recover a reply](#recover-a-reply) · [Build from source](#build-from-source)
+[Supported features](#supported-features) · [Install](#install) · [Connect a client](#connect-a-client) · [Troubleshoot](#troubleshooting) · [Recover a reply](#recover-a-reply) · [Build from source](#build-from-source)
+
+## Supported features
+
+| Feature | What Dots ACP v0.4.1 supports | Limits |
+| --- | --- | --- |
+| Platform | macOS on Apple silicon and Intel | Requires ChatGPT for Mac with the Dot CLI. No Windows or Linux builds. |
+| Clients | T3 Code and other clients that support ACP v1 over stdio | ACP v2 is unavailable in this release. |
+| Sign-in | ChatGPT sign-in through Terminal Auth or the CLI, with a separate or existing profile | Requires an account with Dot access. API keys are unsupported. |
+| Messages | Text, Markdown, code blocks, and local PNG or JPEG images | Include text with images. Attach up to four images, 10 MiB each and 20 MiB total. |
+| Sessions | Create, load, resume, and close sessions. Replay saved history after a restart. | Local histories are separate. Dot may share memory across sessions. |
+| Cancellation and recovery | Stop local updates and [recover replies](#recover-a-reply) without resending the prompt | Remote work may continue. Recovery depends on available records. |
+| MCP tools | Standalone clients can connect to local stdio servers and approve individual tool calls. | No HTTP or SSE transport. The adapter’s MCP integration is disabled in T3 compatibility mode. |
+| Diagnostics | Use `status` to check sign-in and the CLI version. Use `doctor` to also check connectivity and protocol compatibility. | [Dots quota checks](#before-you-start) are unavailable. |
 
 ## Before you start
 
@@ -17,7 +30,9 @@ Connect T3 Code or any other [Agent Client Protocol (ACP)](https://agentclientpr
 > [!IMPORTANT]
 > **ChatGPT Dots and Codex usage limits (Xmas ’26)**
 >
-> **Unofficial observation.** ChatGPT Dots appears to have a usage limit separate from Codex. If you reach your Codex limit, you may still be able to use Dots. Your remaining Codex quota doesn’t tell you how much Dots usage you have left.
+> **Unofficial observation.** ChatGPT Dots appears to have a usage limit separate from Codex. If you reach your Codex limit, you may still be able to use Dots.
+>
+> **Dots quota checks are unavailable.** The native CLI’s current API doesn’t reliably expose your Dots usage, remaining allowance, or reset time. Dots ACP can’t calculate these values from your Codex quota.
 
 The prebuilt binaries run without Rust, Node.js, Python, or Homebrew. You don’t need an API key.
 
@@ -105,7 +120,7 @@ The examples below use a separate profile. If you use your existing CLI profile,
 - **Terminal stays blank.** Running `dots-acp` without a subcommand starts the server. It waits for JSON-RPC requests from your client. Press Control-C to stop it, then run `doctor` to check your setup.
 - **Your client keeps asking you to sign in.** Make sure the client and Terminal use the same executable, profile, and `--state-dir` path.
 - **The native CLI is missing.** Check that ChatGPT for Mac is in your Applications folder and that your version includes the CLI.
-- **Dots quota is unavailable.** Dots ACP v0.4.1 doesn’t display a daily Dots balance. If `doctor` reports only a Codex limit, your remaining Dots quota is unknown. A missing balance doesn’t mean you’ve reached your limit.
+- **Why can’t I see my Dots quota?** The API may return limits for Codex alone. Neither `status` nor `doctor` can confirm how much Dots usage you have left. An unknown balance doesn’t mean you’ve reached your limit.
 
 ## Recover a reply
 
