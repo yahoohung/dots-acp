@@ -23,9 +23,9 @@ No OpenAI API key required.
 
 [Install](#install) · [Connect a client](#connect-a-client) · [Supported features](#supported-features) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Privacy](#sessions-and-privacy)
 
-![Dots ACP restores a session with a red PNG and the reply RED.](assets/session-replay.png)
+![How Dots ACP bridges ChatGPT Dots to any ACP client using start/end hash framing and clean stripped replies.](assets/dots-framing.png)
 
-*Image recognition and session replay in a demo ACP client. After a restart, `session/load` restored the prompt, the image, and the reply.*
+*How Dots ACP works: each native ChatGPT Dots CLI turn is wrapped in a correlated start/end hash envelope (`R…` / `END…`), verified for session scope and `FINAL` completion, and stripped before the clean reply is delivered to your ACP client.*
 
 ## Before you start
 
