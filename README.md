@@ -3,7 +3,7 @@
   Dots ACP
 </h1>
 
-<p align="center"><strong>ChatGPT Dots in T3 Code and other ACP clients on your Mac.</strong></p>
+<p align="center"><strong>Bring ChatGPT Dots to your favorite ACP client.</strong></p>
 
 <p align="center">
   <a href="https://github.com/yahoohung/dots-acp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yahoohung/dots-acp"></a>
@@ -12,9 +12,11 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
-Use a ChatGPT account with Dots access to send text and images. Pick up a conversation after a restart. If a connection drops, you can [check for a reply](#recover-a-reply) without sending the same request twice.
+**Your Codex limit might not be your Dots limit.**
 
-**No OpenAI API key or Rust installation required.** Both macOS builds are signed with a Developer ID certificate and notarized by Apple.
+Dots and Codex usage may be counted separately, even on the same ChatGPT account. So if you’ve reached your Codex limit, you may still be able to keep working with Dots.
+
+No OpenAI API key required.
 
 > [!NOTE]
 > Dots ACP is an independent, unofficial project. It is not affiliated with or endorsed by OpenAI.
@@ -32,6 +34,8 @@ You’ll need [ChatGPT for Mac](https://openai.com/chatgpt/download/) in your Ap
 Dots ACP runs locally. Your client talks to it over standard input and output (stdio) using [Agent Client Protocol](https://agentclientprotocol.com/) v1. The native CLI sends your messages to ChatGPT Dots. Your account’s [usage limits](#usage-limits) apply.
 
 ## Install
+
+Both macOS builds are signed with a Developer ID certificate and notarized by Apple. You don’t need Rust to install either build.
 
 Run this in Terminal to install or upgrade to [v0.4.1](https://github.com/yahoohung/dots-acp/releases/tag/v0.4.1). The [installer](https://github.com/yahoohung/dots-acp/blob/v0.4.1/install.sh) picks the right build for your Mac and verifies its SHA-256 checksum and code signature.
 
