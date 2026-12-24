@@ -1,156 +1,174 @@
-# Dots ACP
+<h1 align="center">
+  <img src="assets/dots-acp.png" alt="" width="80" height="80"><br>
+  Dots ACP
+</h1>
 
-[![Release](https://img.shields.io/github/v/release/yahoohung/dots-acp)](https://github.com/yahoohung/dots-acp/releases/latest)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+<p align="center"><strong>ChatGPT Dots in T3 Code and other ACP clients on your Mac.</strong></p>
 
-**Use ChatGPT Dots in T3 Code and other compatible [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) clients on macOS.** Send text and images, resume conversations after a restart, and check for missing replies without resending your prompt.
+<p align="center">
+  <a href="https://github.com/yahoohung/dots-acp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yahoohung/dots-acp"></a>
+  <a href="#install"><img alt="macOS" src="https://img.shields.io/badge/platform-macOS-343941"></a>
+  <a href="#supported-features"><img alt="ACP v1" src="https://img.shields.io/badge/ACP-v1-0e766e"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
 
-**No OpenAI API key required.** Sign in with a ChatGPT account that has access to Dots. Your account’s usage limits apply.
+Use a ChatGPT account with Dots access to send text and images. Pick up a conversation after a restart. If a connection drops, you can [check for a reply](#recover-a-reply) without sending the same request twice.
 
-**No Rust installation required.** [Install a prebuilt macOS binary](#install) for Apple silicon or Intel. Both builds are signed with a Developer ID certificate and notarized by Apple.
+**No OpenAI API key or Rust installation required.** Both macOS builds are signed with a Developer ID certificate and notarized by Apple.
 
 > [!NOTE]
-> Dots ACP is an independent, unofficial project. It is not affiliated with or endorsed by OpenAI. It runs locally on your Mac and forwards requests to the Dot CLI included with ChatGPT for Mac.
+> Dots ACP is an independent, unofficial project. It is not affiliated with or endorsed by OpenAI.
 
-[Supported features](#supported-features) · [Install](#install) · [Connect a client](#connect-a-client) · [Troubleshoot](#troubleshooting) · [Recover a reply](#recover-a-reply) · [Build from source](#build-from-source)
+[Install](#install) · [Connect a client](#connect-a-client) · [Supported features](#supported-features) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Privacy](#sessions-and-privacy)
 
-## Supported features
+![Dots ACP restores a session with a red PNG and the reply RED.](assets/session-replay.png)
 
-| Feature | What Dots ACP v0.4.1 supports | Limits |
-| --- | --- | --- |
-| Platform | macOS on Apple silicon and Intel | Requires ChatGPT for Mac with the Dot CLI. No Windows or Linux builds. |
-| Clients | T3 Code and other clients that support ACP v1 over stdio | ACP v2 is unavailable in this release. |
-| Sign-in | ChatGPT sign-in through Terminal Auth or the CLI, with a separate or existing profile | Dots ACP does not support signing in with an OpenAI API key. |
-| Messages | Text, Markdown, code blocks, and local PNG or JPEG images | Include text with images. Attach up to four images, 10 MiB each and 20 MiB total. |
-| Sessions | Create, load, resume, and close sessions. Replay saved history after a restart. | Local histories are separate. Dot may share memory across sessions. |
-| Cancellation and recovery | Stop local updates and [recover replies](#recover-a-reply) without resending the prompt | Remote work may continue. Recovery depends on available records. |
-| MCP tools | Standalone clients can connect to local stdio servers and approve individual tool calls. | No HTTP or SSE transport. The adapter’s MCP integration is disabled in T3 compatibility mode. |
-| Diagnostics | Use `status` to check sign-in and the CLI version. Use `doctor` to also check connectivity and protocol compatibility. | [Dots quota checks](#before-you-start) are unavailable. |
-
-**ACP v1 compatibility.** Dots ACP v0.4.1 passed all 41 mandatory requirements in the official [ACP v1 conformance test suite](https://agentclientprotocol.com/libraries/testing) using an isolated test backend. The native Dot CLI and T3 Code integration were tested separately. Support for individual features depends on your client.
+*Image recognition and session replay in a demo ACP client. After a restart, `session/load` restored the prompt, the image, and the reply.*
 
 ## Before you start
 
-- Install [ChatGPT for Mac](https://openai.com/chatgpt/download/) in your Applications folder. Your version must include the Dot CLI.
-- Make sure your ChatGPT account has access to Dots and your Mac is connected to the internet.
-- The prebuilt adapter runs without Rust, Node.js, Python, or Homebrew. Third-party MCP tools may require their own software or API keys.
+You’ll need [ChatGPT for Mac](https://openai.com/chatgpt/download/) in your Applications folder, a ChatGPT account with access to Dots, and an internet connection. Your copy of ChatGPT must include the native Dot CLI.
 
-> [!IMPORTANT]
-> **ChatGPT Dots and Codex usage limits (Xmas ’26)**
->
-> **Unofficial observation.** Dots may have a separate usage allowance from Codex. Depending on your account, you may still be able to use Dots after reaching your Codex limit. OpenAI may change how these limits work.
->
-> **Dots quota checks are unavailable.** The native CLI’s current API doesn’t reliably report your Dots usage, remaining allowance, or reset time. Dots ACP never estimates these values from your Codex quota.
+Dots ACP runs locally. Your client talks to it over standard input and output (stdio) using [Agent Client Protocol](https://agentclientprotocol.com/) v1. The native CLI sends your messages to ChatGPT Dots. Your account’s [usage limits](#usage-limits) apply.
 
 ## Install
 
-To install or upgrade to [v0.4.1](https://github.com/yahoohung/dots-acp/releases/tag/v0.4.1), run the following commands in Terminal. The [installer](install.sh) downloads the build for your Mac, checks its SHA-256 checksum, and verifies the code signature before installing it in `~/.local/bin`.
+Run this in Terminal to install or upgrade to [v0.4.1](https://github.com/yahoohung/dots-acp/releases/tag/v0.4.1). The [installer](https://github.com/yahoohung/dots-acp/blob/v0.4.1/install.sh) picks the right build for your Mac and verifies its SHA-256 checksum and code signature.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.4.1/install.sh -o install-dots-acp.sh &&
-  sh install-dots-acp.sh &&
-  "$HOME/.local/bin/dots-acp" --version
+  sh install-dots-acp.sh
 ```
 
-You should see `0.4.1`. If you’re upgrading, restart the Dots ACP server in your client to use the new version.
+**Copy the full path** after `Installed`. You’ll use it in your client. The last line should read `0.4.1`. If you’re upgrading, restart the Dots ACP server in your client.
+
+<details>
+<summary>Manual downloads and Intel compatibility</summary>
 
 ### Manual downloads
 
-| Processor | Download | Tested on |
-| --- | --- | --- |
-| Apple silicon | [darwin-aarch64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-aarch64.tar.gz) | Apple silicon |
-| Intel | [darwin-x86_64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-x86_64.tar.gz) | Apple silicon with Rosetta |
+[Apple silicon](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-aarch64.tar.gz) · [Intel](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-x86_64.tar.gz) · [SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/SHA256SUMS)
 
-On Intel Macs, Dots ACP also depends on continued support for the ChatGPT app. [OpenAI lists January 15, 2027, as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-using-the-chatgpt-macos-app).
+Verify the archive against the checksums, extract `dots-acp`, and move it to `~/.local/bin` to use the commands below. The prebuilt adapter requires no Node.js, Python, or Homebrew.
 
-[SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/SHA256SUMS) are available for both archives.
+The Intel build was tested under Rosetta on Apple silicon. It still needs a compatible ChatGPT app. [OpenAI lists January 15, 2027, as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-using-the-chatgpt-macos-app).
+
+</details>
 
 ## Connect a client
 
-### 1. Choose a sign-in profile
+### 1. Choose how to sign in
 
-**Use a separate profile for Dots ACP** if you want to manage its sign-in independently. Run these commands in Terminal. If your client supports ACP Terminal Auth, you can sign in from the client instead.
+**Already signed in to the native CLI?** To reuse that login, run the check below and leave the client’s arguments field empty.
+
+```sh
+"$HOME/.local/bin/dots-acp" doctor
+```
+
+**Prefer a separate login?** Run these commands and add `--isolated-profile` to your client’s arguments. Clients that support ACP Terminal Auth can also start sign-in for this profile.
 
 ```sh
 "$HOME/.local/bin/dots-acp" login --isolated-profile
 "$HOME/.local/bin/dots-acp" doctor --isolated-profile
 ```
 
-**Use your existing CLI profile** if you’re already signed in to the native CLI and want to use the same account. Leave the client’s arguments field empty and run this check in Terminal.
+`doctor` checks the CLI, sign-in status, connectivity, and protocol support without sending a model prompt. A successful sign-in alone doesn’t confirm that your account has Dots access.
 
-```sh
-"$HOME/.local/bin/dots-acp" doctor
-```
+### 2. Add a custom server
 
-### 2. Configure your client
+| Client setting | Value |
+| --- | --- |
+| Name | `Dots ACP` |
+| Transport | `stdio` |
+| Command | The full path printed by the installer |
+| Arguments | Leave empty for your existing login or enter `--isolated-profile` for a separate login. |
 
-Run this command in Terminal to get the full path to Dots ACP. Copy the output.
+If your client expects a JSON array, use `[]` or `["--isolated-profile"]`. Keep arguments out of the command field.
+
+**Lost the path?** Run this in Terminal and paste the output into the command field. Some clients don’t expand `~` or `$HOME`.
 
 ```sh
 printf '%s\n' "$HOME/.local/bin/dots-acp"
 ```
 
-In your client, add a custom ACP server with the following settings.
+### 3. Try a message
 
-| Setting | Value |
-| --- | --- |
-| Display name | `Dots ACP` |
-| Transport | `stdio` |
-| Command | The path you copied from Terminal |
-| Arguments | Separate profile — `--isolated-profile`. Existing CLI profile — leave blank. |
-
-Enter the command and arguments separately. Some clients treat `~` and `$HOME` as literal text. If your client expects a JSON array, enter `["--isolated-profile"]` for a separate profile or `[]` for your existing CLI profile.
-
-### 3. Start a conversation
-
-Select **Dots ACP** in your client and open a new session. Send a message as you normally would. Your account’s usage limits apply.
-
-## Troubleshooting
-
-Run `doctor` to check the native CLI version, sign-in status, network connection, protocol compatibility, and local environment. It doesn’t send a prompt to the model.
-
-The examples below use a separate profile. If you use your existing CLI profile, omit `--isolated-profile`.
-
-| Task | Terminal command |
-| --- | --- |
-| Check the CLI and login | `~/.local/bin/dots-acp status --isolated-profile` |
-| Run full diagnostics | `~/.local/bin/dots-acp doctor --isolated-profile` |
-| Skip the network probe | `~/.local/bin/dots-acp doctor --isolated-profile --offline` |
-| Get a machine-readable report | `~/.local/bin/dots-acp doctor --isolated-profile --json` |
-| Use device authorization | `~/.local/bin/dots-acp login --isolated-profile --device-auth` |
-| Sign out of the separate profile | `~/.local/bin/dots-acp logout --isolated-profile` |
-| Show all options | `~/.local/bin/dots-acp --help` |
-
-### Common issues
-
-- **Terminal stays blank.** Running `dots-acp` without a subcommand starts the server. It waits for JSON-RPC requests from your client. Press Control-C to stop it, then run `doctor` to check your setup.
-- **Your client keeps asking you to sign in.** Make sure the client and Terminal use the same executable, profile, and `--state-dir` path.
-- **The native CLI is missing.** Check that ChatGPT for Mac is in your Applications folder and that your version includes the CLI.
-- **Why can’t I see my Dots quota?** The API may return limits for Codex alone. Neither `status` nor `doctor` can confirm how much Dots usage you have left. An unknown balance doesn’t mean you’ve reached your limit.
+Select **Dots ACP** in your client, start a conversation, and send a short message such as “Reply with the word hello.” A reply in the same conversation confirms the full path from your client to Dots and back. This step uses your account’s allowance.
 
 ## Recover a reply
 
-If your client disconnects or can’t confirm delivery, **check for a reply before sending the prompt again**. Canceling a request stops updates in your client, but Dot may still finish the work.
-
-In your ACP client, reopen the **original conversation** and send this message there.
+If your client disconnects or reports unconfirmed delivery, reopen the **original conversation** in your ACP client. Send the following line as a chat message.
 
 ```text
 dots recover
 ```
 
-Dots ACP checks local delivery records and the native CLI’s conversation history without resending your prompt. If parts of a reply are missing, Dots ACP identifies the gaps and saves the parts it found. If the status is still `unknown`, wait a bit and try `dots recover` again. Repeating the original prompt could duplicate the work.
+Dots ACP checks local delivery records and native conversation history without resending your prompt.
+
+| What you see | What to do |
+| --- | --- |
+| A complete reply | Continue the conversation. |
+| A missing part | Dots ACP keeps the parts it found. Try `dots recover` again later. |
+| `unknown` | Delivery is still unconfirmed. Check again before repeating the request. |
+
+Canceling stops updates in your client. Dots may still finish the work, so repeating the original prompt can duplicate it.
+
+## Supported features
+
+| Feature | Support in v0.4.1 |
+| --- | --- |
+| Platform | macOS on Apple silicon and Intel. No Windows or Linux builds. |
+| Clients | T3 Code and compatible ACP v1 clients over stdio on macOS. ACP v2 is unavailable. |
+| Messages | Text, Markdown, code blocks, and up to four local PNG or JPEG images. Include text with images. Each image can be up to 10 MiB, with a 20 MiB total per prompt. |
+| Sessions | Create, load, resume, and close sessions. Load replays saved events. Resume restores the current state without replay. |
+| Tools | Standalone clients can use local [MCP](https://modelcontextprotocol.io/) servers over stdio. Each tool call requires client approval. The adapter’s MCP integration is disabled in T3 compatibility mode. HTTP and SSE are unsupported. |
+| Authentication | ChatGPT sign-in through the native CLI. Dots ACP doesn’t accept OpenAI API keys. Third-party tools may require their own credentials or software. |
+
+**Compatibility testing.** Version 0.4.1 passed all 41 mandatory requirements in the [official ACP v1 conformance suite](https://agentclientprotocol.com/libraries/testing) with an isolated test backend. The native CLI and T3 Code integration were tested separately. Available features depend on your client.
+
+## Usage limits
+
+> [!IMPORTANT]
+> **ChatGPT Dots and Codex usage limits (Xmas ’26)**
+>
+> **Unofficial observation.** Dots may have a separate allowance from Codex. Depending on your account, you may still be able to use Dots after reaching your Codex limit. These limits can change.
+>
+> **Dots quota checks are unavailable.** The native CLI’s current API doesn’t reliably report Dots usage, remaining allowance, or reset time. Dots ACP never estimates these figures from your Codex quota. An unknown balance doesn’t mean you’ve reached your limit.
+
+## Troubleshooting
+
+Use the same profile in Terminal and in your client. For a separate login, add `--isolated-profile` to `status` and `doctor` commands.
+
+| Symptom | First step |
+| --- | --- |
+| The server won’t start | Run `~/.local/bin/dots-acp --version` and check the full executable path in your client. |
+| Terminal stays blank | Running `dots-acp` alone starts the server and waits for your client. Press Control-C to stop it. |
+| The client keeps asking you to sign in | Run `~/.local/bin/dots-acp status`. Compare the profile flag and any custom `--state-dir` path with your client settings. |
+| The native CLI is missing | Check that ChatGPT is installed in Applications and includes the Dot CLI. |
+| A network check fails | Run `~/.local/bin/dots-acp doctor --offline` to check the local setup separately. |
+| A reply disappears | [Recover the reply](#recover-a-reply) in the original conversation. |
+
+<details>
+<summary>More CLI commands</summary>
+
+| Task | Command |
+| --- | --- |
+| Print a JSON report | `~/.local/bin/dots-acp doctor --json` |
+| Use device authorization for a separate profile | `~/.local/bin/dots-acp login --isolated-profile --device-auth` |
+| Sign out of the separate profile | `~/.local/bin/dots-acp logout --isolated-profile` |
+| List all options | `~/.local/bin/dots-acp --help` |
+
+</details>
 
 ## Sessions and privacy
 
-- **Images.** Include a text prompt with your PNG or JPEG images. You can attach up to four images per prompt, with a limit of 10 MiB per image and 20 MiB total. Dots ACP forwards the text and images to your signed-in Dot.
-- **Session history.** Loading a session replays saved events. Resuming a session restores its current state without replaying those events. Closing a session keeps its history.
-- **Local storage.** Dots ACP stores history and delivery records in `~/.local/state/t3-dots-acp` by default. These records can include prompts, images, replies, and tool results. Keep this directory private. To choose a different directory, use the same absolute path with `--state-dir` in your client and in Terminal.
-- **Shared memory.** Each session has its own local history, but Dot can share memory across sessions. A separate sign-in profile isolates credentials only.
-- **Tools.** Standalone clients can connect to [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers over stdio. Your client must approve each tool call. Starting an MCP server runs code on your Mac, so configure only servers you trust.
+**Keep your state directory private.** Dots ACP stores history and delivery records in `~/.local/state/t3-dots-acp` by default. They can include prompts, images, replies, and tool results. Closing a session keeps its history. To change the directory, use the same absolute path with `--state-dir` in Terminal and in your client.
+
+Each session has its own local history, but Dots can share memory across sessions. A separate login profile isolates credentials only. Configure only trusted MCP servers because starting a server runs code on your Mac.
 
 ## Build from source
 
-On macOS with Xcode Command Line Tools and Rust 1.100 or later, run the following commands from the repository root.
+For development, install Xcode Command Line Tools and Rust 1.100 or later. From the repository root, run the following commands.
 
 ```sh
 cd rust
@@ -159,8 +177,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ./build-release.sh
 ```
 
-The build produces a local executable. Release signatures and notarization apply to the published binaries only.
+The build produces a local executable. Release signatures and notarization apply to published binaries only.
 
 ## License
 
-[MIT](LICENSE) covers the adapter. ChatGPT, the native CLI and other dependencies remain subject to their respective terms.
+The [MIT License](LICENSE) covers the adapter. ChatGPT, the native CLI, and other dependencies remain subject to their respective terms.
