@@ -1,0 +1,35 @@
+[package]
+name = "dots-acp"
+version = "0.4.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["yahoohung"]
+license = "MIT"
+description = "macOS ACP adapter for the native ChatGPT Dot"
+publish = false
+
+[features]
+default = []
+daily-usage = []
+
+[[test]]
+name = "quota"
+required-features = ["daily-usage"]
+
+[dependencies]
+base64 = "0.22"
+libc = "0.2"
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+signal-hook = "0.3"
+rusqlite = "0.37"
+uuid = { version = "1.11", features = ["v4"] }
+portable-pty = "0.9"
+vt100 = "0.16"
+unicode-width = "0.2"
+tempfile = "3.14"
+
+[profile.release]
+strip = "symbols"

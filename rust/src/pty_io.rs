@@ -1,0 +1,193 @@
+//! Nonblocking, cancellable PTY I/O and terminal rendering.
+//!
+//! Read and write on the same owned master descriptor. Draining terminal
+//! output while pasting avoids a full-duplex pipe deadlock.
+
+use portable_pty::MasterPty;
+use std::{
+    io,
+    os::fd::RawFd,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+const TICK: Duration = Duration::from_millis(100);
+const WRITE_BUDGET: Duration = Duration::from_secs(15);
+const ROWS: u16 = 180;
+const COLS: u16 = 768;
+const HISTORY: usize = 640;
+
+pub struct PtyIo {
+    _master: Box<dyn MasterPty + Send>,
+    fd: RawFd,
+    screen: vt100::Parser,
+}
+
+impl PtyIo {
+    pub fn new(master: Box<dyn MasterPty + Send>) -> io::Result<Self> {
+        let fd = master
+            .as_raw_fd()
+            .ok_or_else(|| io::Error::other("PTY has no Unix descriptor"))?;
+        // SAFETY: the master owns fd for the lifetime of this object; no other
+        // reader or writer is opened. fcntl only updates its I/O flags.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            _master: master,
+            fd,
+            screen: vt100::Parser::new(ROWS, COLS, HISTORY),
+        })
+    }
+
+    fn check(cancel: &AtomicBool) -> io::Result<()> {
+        if cancel.load(Ordering::Acquire) {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn poll(&self, wanted: i16, deadline: Instant, cancel: &AtomicBool) -> io::Result<i16> {
+        loop {
+            Self::check(cancel)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(0);
+            }
+            let millis = remaining.min(TICK).as_millis().max(1) as i32;
+            let mut entry = libc::pollfd {
+                fd: self.fd,
+                events: wanted,
+                revents: 0,
+            };
+            // SAFETY: entry points to one initialized pollfd; fd is owned by
+            // this instance. Timeout is finite and cancellation is rechecked.
+            let count = unsafe { libc::poll(&mut entry, 1, millis) };
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if count > 0 {
+                if entry.revents & libc::POLLNVAL != 0 {
+                    return Err(io::Error::other("Invalid PTY descriptor"));
+                }
+                return Ok(entry.revents);
+            }
+        }
+    }
+
+    fn drain_once(&mut self) -> io::Result<()> {
+        let mut bytes = [0u8; 16384];
+        // SAFETY: buffer is valid and writable, fd is nonblocking and owned.
+        let count = unsafe { libc::read(self.fd, bytes.as_mut_ptr().cast(), bytes.len()) };
+        if count > 0 {
+            self.screen.process(&bytes[..count as usize]);
+            return Ok(());
+        }
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "native CLI closed",
+            ));
+        }
+        let error = io::Error::last_os_error();
+        if matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+
+    pub fn write(&mut self, mut data: &[u8], cancel: &AtomicBool) -> io::Result<()> {
+        let deadline = Instant::now() + WRITE_BUDGET;
+        while !data.is_empty() {
+            let events = self.poll(libc::POLLIN | libc::POLLOUT, deadline, cancel)?;
+            if events == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "PTY write timed out",
+                ));
+            }
+            if events & libc::POLLIN != 0 {
+                self.drain_once()?;
+            }
+            if events & (libc::POLLHUP | libc::POLLERR) != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "native CLI closed",
+                ));
+            }
+            Self::check(cancel)?;
+            if events & libc::POLLOUT != 0 {
+                let slice = &data[..data.len().min(16384)];
+                // SAFETY: slice remains valid for this nonblocking syscall.
+                let count = unsafe { libc::write(self.fd, slice.as_ptr().cast(), slice.len()) };
+                if count > 0 {
+                    data = &data[count as usize..];
+                } else if count == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "PTY write returned zero",
+                    ));
+                } else {
+                    let error = io::Error::last_os_error();
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(&mut self, window: Duration, cancel: &AtomicBool) -> io::Result<()> {
+        let deadline = Instant::now() + window;
+        loop {
+            let events = self.poll(libc::POLLIN, deadline, cancel)?;
+            if events == 0 {
+                return Ok(());
+            }
+            if events & libc::POLLIN != 0 {
+                self.drain_once()?;
+                continue;
+            }
+            if events & (libc::POLLHUP | libc::POLLERR) != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "native CLI closed",
+                ));
+            }
+        }
+    }
+    pub fn rows(&self) -> Vec<String> {
+        self.screen.screen().rows(0, COLS).collect()
+    }
+    pub fn history_rows(&mut self) -> Vec<String> {
+        let mut history = Vec::new();
+        let mut offset = HISTORY;
+        while offset > 0 {
+            self.screen.screen_mut().set_scrollback(offset);
+            let actual = self.screen.screen().scrollback();
+            if actual == 0 {
+                break;
+            }
+            let count = actual.min(ROWS as usize);
+            history.extend(self.screen.screen().rows(0, COLS).take(count));
+            offset = actual.saturating_sub(count);
+        }
+        self.screen.screen_mut().set_scrollback(0);
+        history.extend(self.rows());
+        history
+    }
+}
