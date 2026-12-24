@@ -3,9 +3,14 @@
 [![Release](https://img.shields.io/github/v/release/yahoohung/dots-acp)](https://github.com/yahoohung/dots-acp/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Dots ACP is an unofficial, independently developed adapter. This project is not affiliated with or endorsed by OpenAI.**
+**Use ChatGPT Dots in T3 Code and other compatible [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) clients on macOS.** Send text and images, resume conversations after a restart, and check for missing replies without resending your prompt.
 
-Use OpenAI Dots on macOS with T3 Code or another [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) client. Dots ACP runs on your Mac, accepts ACP v1 requests over stdio, and forwards them to the Dot CLI included with ChatGPT for Mac.
+**No OpenAI API key required.** Sign in with a ChatGPT account that has access to Dots. Your account’s usage limits apply.
+
+**No Rust installation required.** [Install a prebuilt macOS binary](#install) for Apple silicon or Intel. Both builds are signed with a Developer ID certificate and notarized by Apple.
+
+> [!NOTE]
+> Dots ACP is an independent, unofficial project. It is not affiliated with or endorsed by OpenAI. It runs locally on your Mac and forwards requests to the Dot CLI included with ChatGPT for Mac.
 
 [Supported features](#supported-features) · [Install](#install) · [Connect a client](#connect-a-client) · [Troubleshoot](#troubleshooting) · [Recover a reply](#recover-a-reply) · [Build from source](#build-from-source)
 
@@ -15,26 +20,27 @@ Use OpenAI Dots on macOS with T3 Code or another [Agent Client Protocol (ACP)](h
 | --- | --- | --- |
 | Platform | macOS on Apple silicon and Intel | Requires ChatGPT for Mac with the Dot CLI. No Windows or Linux builds. |
 | Clients | T3 Code and other clients that support ACP v1 over stdio | ACP v2 is unavailable in this release. |
-| Sign-in | ChatGPT sign-in through Terminal Auth or the CLI, with a separate or existing profile | Requires an account with Dot access. API keys are unsupported. |
+| Sign-in | ChatGPT sign-in through Terminal Auth or the CLI, with a separate or existing profile | Dots ACP does not support signing in with an OpenAI API key. |
 | Messages | Text, Markdown, code blocks, and local PNG or JPEG images | Include text with images. Attach up to four images, 10 MiB each and 20 MiB total. |
 | Sessions | Create, load, resume, and close sessions. Replay saved history after a restart. | Local histories are separate. Dot may share memory across sessions. |
 | Cancellation and recovery | Stop local updates and [recover replies](#recover-a-reply) without resending the prompt | Remote work may continue. Recovery depends on available records. |
 | MCP tools | Standalone clients can connect to local stdio servers and approve individual tool calls. | No HTTP or SSE transport. The adapter’s MCP integration is disabled in T3 compatibility mode. |
 | Diagnostics | Use `status` to check sign-in and the CLI version. Use `doctor` to also check connectivity and protocol compatibility. | [Dots quota checks](#before-you-start) are unavailable. |
 
+**ACP v1 compatibility.** Dots ACP v0.4.1 passed all 41 mandatory requirements in the official [ACP v1 conformance test suite](https://agentclientprotocol.com/libraries/testing) using an isolated test backend. The native Dot CLI and T3 Code integration were tested separately. Support for individual features depends on your client.
+
 ## Before you start
 
 - Install [ChatGPT for Mac](https://openai.com/chatgpt/download/) in your Applications folder. Your version must include the Dot CLI.
-- Make sure your ChatGPT account has access to Dot.
+- Make sure your ChatGPT account has access to Dots and your Mac is connected to the internet.
+- The prebuilt adapter runs without Rust, Node.js, Python, or Homebrew. Third-party MCP tools may require their own software or API keys.
 
 > [!IMPORTANT]
 > **ChatGPT Dots and Codex usage limits (Xmas ’26)**
 >
-> **Unofficial observation.** ChatGPT Dots appears to have a usage limit separate from Codex. If you reach your Codex limit, you may still be able to use Dots.
+> **Unofficial observation.** Dots may have a separate usage allowance from Codex. Depending on your account, you may still be able to use Dots after reaching your Codex limit. OpenAI may change how these limits work.
 >
-> **Dots quota checks are unavailable.** The native CLI’s current API doesn’t reliably expose your Dots usage, remaining allowance, or reset time. Dots ACP can’t calculate these values from your Codex quota.
-
-The prebuilt binaries run without Rust, Node.js, Python, or Homebrew. You don’t need an API key.
+> **Dots quota checks are unavailable.** The native CLI’s current API doesn’t reliably report your Dots usage, remaining allowance, or reset time. Dots ACP never estimates these values from your Codex quota.
 
 ## Install
 
@@ -55,7 +61,7 @@ You should see `0.4.1`. If you’re upgrading, restart the Dots ACP server in yo
 | Apple silicon | [darwin-aarch64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-aarch64.tar.gz) | Apple silicon |
 | Intel | [darwin-x86_64](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/dots-acp-0.4.1-darwin-x86_64.tar.gz) | Apple silicon with Rosetta |
 
-Both binaries are signed with an Apple Developer ID certificate and notarized by Apple. On Intel Macs, Dots ACP also depends on continued support for the ChatGPT app. [OpenAI lists January 15, 2027, as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-using-the-chatgpt-macos-app).
+On Intel Macs, Dots ACP also depends on continued support for the ChatGPT app. [OpenAI lists January 15, 2027, as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-using-the-chatgpt-macos-app).
 
 [SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.4.1/SHA256SUMS) are available for both archives.
 
