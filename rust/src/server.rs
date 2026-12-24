@@ -361,7 +361,7 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
             response(
                 &out,
                 id,
-                json!({"protocolVersion":1,"agentCapabilities":{"loadSession":opts.logical,"sessionCapabilities":if opts.logical{json!({"resume":{},"close":{}})}else{json!({})},"promptCapabilities":{"image":true}},"agentInfo":{"name":"dots-acp","title":"Dots ACP","version":env!("CARGO_PKG_VERSION")},"authMethods":methods}),
+                json!({"protocolVersion":1,"agentCapabilities":{"loadSession":opts.logical,"sessionCapabilities":if opts.logical{json!({"resume":{},"close":{}})}else{json!({})},"promptCapabilities":{"image":true,"embeddedContext":true}},"agentInfo":{"name":crate::ADAPTER_ID,"title":crate::ADAPTER_DISPLAY_NAME,"version":env!("CARGO_PKG_VERSION")},"authMethods":methods}),
             );
             continue;
         }

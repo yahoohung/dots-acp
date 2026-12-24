@@ -613,27 +613,41 @@ pub fn run(ctx: &Context<'_>) -> DoctorReport {
         }
     });
 
-    // 4. Protocol compatibility (truthful, pinned ACP v1 status)
+    // 4. Protocol compatibility (truthful dual-protocol ACP v1 + v2 status)
     let limitations = vec![
         "ACP cancellation stops local delivery. A dispatched native request may continue.",
         "Logical sessions share native Dot memory.",
-        "Standalone stdio MCP tools require client permission. T3 manages its own bridge.",
+        "Standalone stdio MCP tools require client permission (ACP v1 and v2). T3 manages its own bridge.",
     ];
     checks.push(CheckItem {
         id: "protocol",
         label: "Protocol Compat",
         status: CheckStatus::Pass,
         summary: format!(
-            "ACP v1 ready (partial backend conformance; {} known backend limitations; ACP v2 not on this release line)",
+            "ACP v1 stable (default); experimental ACP v2 opt-in via --experimental-acp-v2 ({} known backend limitations)",
             limitations.len()
         ),
         details: json!({
-            "negotiated_version": 1,
-            "acp_v2_status": "not_implemented_on_release_line",
-            "conformance": "partial",
+            "default_protocol": 1,
+            "supported_versions": [1, 2],
+            "negotiation": "v1_default_v2_opt_in",
+            "experimental_v2_flag": "--experimental-acp-v2",
+            "acp_v1_status": "ready",
+            "acp_v2_status": "opt_in_experimental",
+            "conformance": "partial_backend",
             "capabilities": {
                 "prompt_image": true,
-                "load_session": true, "resume_session": true, "close_session": true, "mcp_stdio": "standalone",
+                "prompt_embedded_context": true,
+                "load_session": true,
+                "list_sessions": "v2",
+                "resume_session": true,
+                "close_session": true,
+                "delete_session": "v2",
+                "archive_session": "v2",
+                "session_status": "v2",
+                "session_title": "v2",
+                "auth_status": "v2",
+                "mcp_stdio": "v1_and_v2_standalone",
                 "terminal_auth": "opt_in_isolated_profile",
                 "logical_sessions": "default"
             },

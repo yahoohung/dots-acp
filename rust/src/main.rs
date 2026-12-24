@@ -7,7 +7,8 @@ use dots_acp::{
     doctor,
     engine::NativeEngine,
     receipt::{Store, DEFAULT_PROVIDER},
-    server::{self, Options},
+    router::{self, ProtocolMode, ServeConfig},
+    server::Options,
     state::State,
     transport::{NativeTransport, TransportPolicy},
 };
@@ -19,16 +20,16 @@ use std::{
     sync::Arc,
 };
 
-fn print_help() {
+fn help_text() -> String {
     #[cfg(feature = "daily-usage")]
     let usage_help = "  dots-acp usage [OPTIONS]              Query Dots daily usage (read-only)\n";
     #[cfg(not(feature = "daily-usage"))]
     let usage_help = "";
-    println!("\
+    format!("\
 dots-acp — Standalone macOS ACP adapter for the native ChatGPT Dot
 
 Usage:
-  dots-acp [SERVER_OPTIONS]             Start the ACP v1 stdio server
+  dots-acp [SERVER_OPTIONS]             Start the ACP v1 stdio server (stable default)
   dots-acp login [OPTIONS]              Sign in to ChatGPT via the native CLI
   dots-acp logout [OPTIONS]             Sign out via the native CLI
   dots-acp status [OPTIONS]             Show adapter, native CLI, and login status
@@ -44,13 +45,20 @@ Command Options:
   --state-dir PATH                      Absolute path for private adapter state
 
 Server Options:
+  --experimental-acp-v2                 Enable experimental ACP v1/v2 auto-negotiation (preview)
+  --acp-v1                              Pin server to ACP v1 only (default)
+  --acp-v2                              Pin server to experimental ACP v2 only (preview)
   --logical-sessions                    Logical session framing (default)
-  --t3-compat                           Enable T3 compatibility mode (requires --logical-sessions)
+  --t3-compat                           Enable T3 compatibility mode (ACP v1; requires --logical-sessions)
   --t3-provider-id ID                   T3 provider instance identifier (requires --t3-compat)
 
 Legacy Compatibility Flags:
   --check                               Passive JSON environment check
-  --login | --login-status              Isolated-profile login commands");
+  --login | --login-status              Isolated-profile login commands")
+}
+
+fn print_help() {
+    println!("{}", help_text());
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -77,6 +85,9 @@ struct Args {
     device: bool,
     json: bool,
     offline: bool,
+    v1: bool,
+    v2: bool,
+    experimental_v2: bool,
     logical: bool,
     t3: bool,
     state: Option<PathBuf>,
@@ -84,8 +95,16 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
+    parse_from(std::env::args_os().skip(1))
+}
+
+fn parse_from<I, S>(iter: I) -> Result<Args, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
     let mut args = Args::default();
-    let mut it = std::env::args_os().skip(1).peekable();
+    let mut it = iter.into_iter().map(Into::into).peekable();
     if let Some(first) = it.peek().and_then(|v| v.to_str()) {
         match first {
             "login" => {
@@ -126,6 +145,9 @@ fn parse() -> Result<Args, String> {
             Some("--device-auth") => args.device = true,
             Some("--json") => args.json = true,
             Some("--offline") => args.offline = true,
+            Some("--acp-v1") => args.v1 = true,
+            Some("--acp-v2") => args.v2 = true,
+            Some("--experimental-acp-v2") => args.experimental_v2 = true,
             Some("--logical-sessions") => args.logical = true,
             Some("--t3-compat") => args.t3 = true,
             Some("--t3-provider-id") => {
@@ -150,7 +172,13 @@ fn parse() -> Result<Args, String> {
         if args.version || args.check || args.legacy_login || args.legacy_login_status {
             return Err("Cannot combine subcommand with legacy action flags".into());
         }
-        if args.logical || args.t3 || args.provider.is_some() {
+        if args.v1
+            || args.v2
+            || args.experimental_v2
+            || args.logical
+            || args.t3
+            || args.provider.is_some()
+        {
             return Err("Server options cannot be used with this subcommand".into());
         }
     }
@@ -164,6 +192,17 @@ fn parse() -> Result<Args, String> {
     }
     if args.offline && args.command != Command::Doctor {
         return Err("--offline is only supported with 'doctor'".into());
+    }
+    let proto_flags =
+        usize::from(args.v1) + usize::from(args.v2) + usize::from(args.experimental_v2);
+    if proto_flags > 1 {
+        return Err(
+            "Choose at most one protocol mode (--acp-v1, --experimental-acp-v2, or --acp-v2)"
+                .into(),
+        );
+    }
+    if (args.v2 || args.experimental_v2) && args.t3 {
+        return Err("ACP v2 requires standalone mode".into());
     }
     if args.t3 && !args.logical {
         return Err("--t3-compat requires --logical-sessions".into());
@@ -207,6 +246,16 @@ fn state_root(args: &Args, home: &Path) -> PathBuf {
         .clone()
         .or_else(|| std::env::var_os("DOTS_ACP_STATE_DIR").map(PathBuf::from))
         .unwrap_or_else(|| home.join(".local/state/t3-dots-acp"))
+}
+
+fn protocol_mode(args: &Args) -> ProtocolMode {
+    if args.v2 {
+        ProtocolMode::V2Only
+    } else if args.experimental_v2 {
+        ProtocolMode::Auto
+    } else {
+        ProtocolMode::V1Only
+    }
 }
 
 fn run() -> Outcome {
@@ -405,6 +454,7 @@ fn run() -> Outcome {
             return Outcome::Error(e.to_string());
         }
     }
+    let mode = protocol_mode(&args);
     let backend = Arc::new(NativeEngine {
         store: Store {
             database,
@@ -415,21 +465,28 @@ fn run() -> Outcome {
         auth,
         t3_compat: args.t3,
     });
-    match server::serve_with_shutdown(
-        std::io::BufReader::new(io::stdin()),
-        match dots_acp::rpc_io::BoundedStdout::new() {
-            Ok(out) => out,
-            Err(e) => return Outcome::Error(e.to_string()),
-        },
+    let out = match dots_acp::rpc_io::BoundedStdout::new() {
+        Ok(out) => out,
+        Err(e) => return Outcome::Error(e.to_string()),
+    };
+    let state_ref = backend.store.state.clone();
+    match router::serve_io(
+        io::stdin(),
+        out,
         backend,
-        Options {
-            logical: true,
-            t3_compat: args.t3,
+        ServeConfig {
+            mode,
+            state: &state_ref,
+            isolated: args.isolated,
+            v1_options: Options {
+                logical: true,
+                t3_compat: args.t3,
+            },
         },
         shutdown,
     ) {
         Ok(()) => Outcome::Ok,
-        Err(e) => Outcome::Error(e.to_string()),
+        Err(e) => Outcome::Error(e),
     }
 }
 
@@ -440,6 +497,58 @@ fn main() -> ExitCode {
         Outcome::Error(msg) => {
             eprintln!("{msg}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_server_mode_is_stable_acp_v1() {
+        let args = parse_from(["--isolated-profile"]).unwrap();
+        assert_eq!(args.command, Command::Serve);
+        assert!(args.isolated);
+        assert_eq!(protocol_mode(&args), ProtocolMode::V1Only);
+    }
+
+    #[test]
+    fn acp_v2_flags_select_expected_protocol_modes() {
+        let auto = parse_from(["--experimental-acp-v2", "--isolated-profile"]).unwrap();
+        assert_eq!(protocol_mode(&auto), ProtocolMode::Auto);
+        assert!(auto.isolated);
+
+        let v2_only = parse_from(["--acp-v2"]).unwrap();
+        assert_eq!(protocol_mode(&v2_only), ProtocolMode::V2Only);
+
+        let v1_only = parse_from(["--acp-v1"]).unwrap();
+        assert_eq!(protocol_mode(&v1_only), ProtocolMode::V1Only);
+    }
+
+    #[test]
+    fn conflicting_and_unsupported_acp_v2_flag_combinations_fail_closed() {
+        for bad in [
+            vec!["--acp-v1", "--acp-v2"],
+            vec!["--acp-v1", "--experimental-acp-v2"],
+            vec!["--experimental-acp-v2", "--acp-v2"],
+            vec!["--experimental-acp-v2", "--logical-sessions", "--t3-compat"],
+            vec!["--acp-v2", "--logical-sessions", "--t3-compat"],
+            vec!["doctor", "--experimental-acp-v2"],
+            vec!["status", "--acp-v2"],
+        ] {
+            assert!(
+                parse_from(bad.clone()).is_err(),
+                "expected parse failure for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_text_documents_acp_v2_preview_flags() {
+        let help = help_text();
+        for needle in ["--experimental-acp-v2", "--acp-v1", "--acp-v2"] {
+            assert!(help.contains(needle), "missing {needle} in help text");
         }
     }
 }

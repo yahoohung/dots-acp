@@ -299,6 +299,18 @@ impl Servers {
         }
         Ok(Self(peers))
     }
+    pub fn connect_best_effort(config: &[Value], cwd: &Path, cancel: &AtomicBool) -> Self {
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut peers = BTreeMap::new();
+        for item in config {
+            if let (Some(name), Ok(peer)) =
+                (item["name"].as_str(), Peer::start(item, cwd, until, cancel))
+            {
+                peers.insert(name.to_owned(), peer);
+            }
+        }
+        Self(peers)
+    }
     pub fn catalog(&self) -> Vec<Value> {
         let mut catalog = Vec::new();
         for (server, peer) in &self.0 {

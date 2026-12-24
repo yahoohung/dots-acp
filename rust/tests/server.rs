@@ -126,6 +126,8 @@ impl Client {
         );
         let r = self.read();
         assert_eq!(r["result"]["protocolVersion"], 1);
+        assert_eq!(r["result"]["agentInfo"]["name"], "dots-acp");
+        assert_eq!(r["result"]["agentInfo"]["title"], "Dots");
         assert_eq!(r["result"]["agentCapabilities"]["loadSession"], t3);
     }
     fn session(&mut self, cwd: &Path) -> String {

@@ -46,3 +46,48 @@ pub(crate) fn render(parts: &[Part]) -> Result<String, String> {
     }
     Ok(chunks.join("\n\n"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(index: Option<u16>, final_part: bool, body: &str) -> Part {
+        Part {
+            index,
+            final_part,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn complete_requires_contiguous_sequence_ending_in_final() {
+        assert!(!complete(&[]));
+        assert!(!complete(&[part(Some(1), false, "a")]));
+        assert!(!complete(&[part(Some(2), true, "b")]));
+        assert!(complete(&[part(Some(1), true, "a")]));
+        assert!(complete(&[
+            part(Some(1), false, "a"),
+            part(Some(2), true, "b")
+        ]));
+    }
+
+    #[test]
+    fn render_handles_gaps_missing_final_overflow_and_size_limit() {
+        assert_eq!(
+            render(&[part(Some(2), true, "second")]).unwrap(),
+            "[Missing reply part 1]\n\nsecond"
+        );
+        assert_eq!(
+            render(&[part(Some(3), false, "third")]).unwrap(),
+            "[Missing reply parts 1–2]\n\nthird\n\n[Final reply not confirmed yet]"
+        );
+        assert!(render(&[part(Some(2), false, "a"), part(Some(1), true, "b")]).is_err());
+        assert!(render(&[part(Some(u16::MAX), true, "max")]).is_err());
+        assert!(render(&[part(
+            Some(1),
+            true,
+            &"x".repeat(crate::framing::MAX_REPLY_BYTES + 1)
+        )])
+        .is_err());
+    }
+}

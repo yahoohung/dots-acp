@@ -29,15 +29,7 @@ fn populated(v: &Value) -> bool {
         Value::Number(n) => n.as_f64() != Some(0.0),
     }
 }
-fn resource_link(part: &Value) -> Result<String, &'static str> {
-    let name = part["name"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("Invalid resource link")?;
-    let uri = part["uri"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("Invalid resource link")?;
+fn validate_uri(uri: &str) -> Result<(), &'static str> {
     if uri.chars().any(|c| (c as u32) < 32 || c == '\u{7f}') {
         return Err("Invalid resource link URI");
     }
@@ -55,11 +47,45 @@ fn resource_link(part: &Value) -> Result<String, &'static str> {
     {
         return Err("Resource link URI must have a scheme");
     }
+    Ok(())
+}
+
+fn resource_link(part: &Value) -> Result<String, &'static str> {
+    let name = part["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Invalid resource link")?;
+    let uri = part["uri"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Invalid resource link")?;
+    validate_uri(uri)?;
     let name = serde_json::to_string(name).map_err(|_| "Invalid resource link")?;
     let uri = serde_json::to_string(uri).map_err(|_| "Invalid resource link")?;
     Ok(format!(
         "Resource link: {{\"name\": {name}, \"uri\": {uri}}}"
     ))
+}
+
+fn embedded_resource(part: &Value) -> Result<String, &'static str> {
+    let res = part["resource"]
+        .as_object()
+        .ok_or("Invalid embedded resource")?;
+    if res.get("blob").is_some_and(populated) {
+        return Err("Binary embedded resources are not supported; nothing was sent.");
+    }
+    let uri = res
+        .get("uri")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("Invalid embedded resource")?;
+    validate_uri(uri)?;
+    let text = res
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or("Only text embedded resources are supported; nothing was sent.")?;
+    let uri = serde_json::to_string(uri).map_err(|_| "Invalid embedded resource")?;
+    Ok(format!("Embedded resource ({{\"uri\": {uri}}}):\n{text}"))
 }
 
 fn envelope(first: &str) -> Option<&str> {
@@ -108,6 +134,7 @@ pub fn extract(parts: &Value) -> Result<Prompt, &'static str> {
                     .to_owned(),
             ),
             Some("resource_link") => words.push(resource_link(p)?),
+            Some("resource") => words.push(embedded_resource(p)?),
             Some("image") => {
                 let mime = p["mimeType"]
                     .as_str()
@@ -178,6 +205,16 @@ pub(crate) fn history_parts(input: &Value, t3: bool) -> Vec<Value> {
             Some("image") => json!({"type":"image","data":p["data"],"mimeType":p["mimeType"]}),
             Some("resource_link") => {
                 json!({"type":"resource_link","name":p["name"],"uri":p["uri"]})
+            }
+            Some("resource") => {
+                let res = p["resource"].as_object().expect("validated resource");
+                let mut out = serde_json::Map::new();
+                out.insert("uri".into(), res["uri"].clone());
+                out.insert("text".into(), res["text"].clone());
+                if let Some(mime) = res.get("mimeType").and_then(Value::as_str) {
+                    out.insert("mimeType".into(), Value::String(mime.into()));
+                }
+                json!({"type":"resource","resource":Value::Object(out)})
             }
             Some("text") => {
                 let text = p["text"].as_str().expect("validated text");

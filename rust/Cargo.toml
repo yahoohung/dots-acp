@@ -1,6 +1,6 @@
 [package]
 name = "dots-acp"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.100"
 authors = ["yahoohung"]
@@ -18,6 +18,7 @@ required-features = ["daily-usage"]
 
 [dependencies]
 base64 = "0.22"
+blocking = "1.7"
 libc = "0.2"
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
@@ -33,3 +34,16 @@ tempfile = "3.14"
 
 [profile.release]
 strip = "symbols"
+
+[dependencies.agent-client-protocol]
+version = "=5.10.0"
+features = [
+    "stdio",
+    "unstable_protocol_v2",
+    "unstable_session_archive",
+    "unstable_session_status",
+]
+
+[dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread", "macros", "sync", "time"]

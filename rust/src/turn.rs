@@ -71,7 +71,7 @@ pub(crate) struct Job<W: Write> {
     pub t3: bool,
 }
 
-fn contains_tool_envelope(text: &str) -> bool {
+pub(crate) fn contains_tool_envelope(text: &str) -> bool {
     text.split("MCP-").skip(1).any(|tail| {
         tail.as_bytes()
             .get(..32)

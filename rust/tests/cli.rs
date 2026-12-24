@@ -55,6 +55,11 @@ fn passive_check_and_generic_prompt_denied() {
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
     );
     assert_eq!(v["result"]["protocolVersion"], 1);
+    assert_eq!(v["result"]["agentInfo"]["name"], dots_acp::ADAPTER_ID);
+    assert_eq!(
+        v["result"]["agentInfo"]["title"],
+        dots_acp::ADAPTER_DISPLAY_NAME
+    );
     assert_eq!(v["result"]["authMethods"], json!([]));
     let v = rpc(
         &mut input,
@@ -162,6 +167,9 @@ fn productized_cli_help_version_and_passive_subcommands() {
             "dots-acp doctor",
             "dots-acp --version",
             "dots-acp --help",
+            "--experimental-acp-v2",
+            "--acp-v1",
+            "--acp-v2",
         ] {
             assert!(text.contains(cmd), "missing {cmd} in help:\n{text}");
         }
@@ -251,6 +259,18 @@ fn productized_cli_help_version_and_passive_subcommands() {
         ]
     );
     assert_eq!(dv["quota"]["available"], false);
+    let proto = dv["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "protocol")
+        .unwrap();
+    assert_eq!(proto["details"]["default_protocol"], 1);
+    assert_eq!(proto["details"]["acp_v2_status"], "opt_in_experimental");
+    assert_eq!(
+        proto["details"]["experimental_v2_flag"],
+        "--experimental-acp-v2"
+    );
 
     // Invalid commands and flag combinations fail closed with zero state writes.
     for args in [
@@ -495,4 +515,16 @@ fn doctor_status_and_logout_with_synthetic_cli_fixture() {
             .status,
         CheckStatus::Fail
     );
+}
+
+#[test]
+fn staged_registry_manifest_matches_adapter_identity() {
+    let manifest =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../registry/dots-acp/agent.json");
+    if !manifest.exists() {
+        return;
+    }
+    let parsed: Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    assert_eq!(parsed["id"], dots_acp::ADAPTER_ID);
+    assert_eq!(parsed["name"], dots_acp::ADAPTER_DISPLAY_NAME);
 }
