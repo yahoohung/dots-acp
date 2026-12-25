@@ -3,7 +3,9 @@
   Dots — ChatGPT Dots ACP Adapter
 </h1>
 
-**Use ChatGPT Dots for code reviews and save your Codex allowance.** Paste a diff or a failing test into your editor’s chat and ask your dot to review it or suggest a fix.
+**Keep coding with ChatGPT Dots. Save your Codex allowance.**
+
+Write code, build apps, fix bugs, run tests, review changes, automate tasks and more.
 
 > “Work your dot takes on doesn’t currently draw down from your shared ChatGPT and Codex allowance.”
 >
