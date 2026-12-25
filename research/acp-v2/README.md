@@ -1,4 +1,4 @@
-# ACP v2 opt-in dual-protocol support (v0.5.0)
+# ACP v2 opt-in dual-protocol support (v0.5.1)
 
 The standalone macOS executable defaults to **stable ACP v1** over stdio.
 Passing **`--experimental-acp-v2`** enables automatic **ACP v1**
@@ -81,8 +81,8 @@ From `rust/` with the pinned TCK and `llvm-tools` installed:
 
 ```sh
 ./check-coverage.sh --enforce --show-uncovered
-cargo build --release --locked --offline --example tck_fixture_agent
-fixture="${CARGO_TARGET_DIR:-target}/release/examples/tck_fixture_agent"
+cargo build --locked --offline --example tck_fixture_agent
+fixture="${CARGO_TARGET_DIR:-target}/debug/examples/tck_fixture_agent"
 acp-tck --protocol-version 1 --timeout 15 \
   --agent-env "DOTS_ACP_STATE_DIR=/tmp/dots-tck-v1" \
   --cancel-prompt 'TCK synthetic slow cancellation marker' -- "$fixture"
@@ -91,7 +91,7 @@ acp-tck --protocol-version 2 --timeout 15 \
   --cancel-prompt 'TCK synthetic slow cancellation marker' -- "$fixture" --experimental-acp-v2
 ```
 
-The `0.5.0` fixture achieved (default command for v1; `--experimental-acp-v2`
+The `0.5.1` fixture achieved (default command for v1; `--experimental-acp-v2`
 for dual-protocol v2):
 
 - **ACP v1**: 41/41 mandatory PASS, 8 capability PASS (`embeddedContext` +
@@ -106,13 +106,10 @@ for dual-protocol v2):
   `ACP-MCP-203`, cross-restart idempotency `ACP-PROMPT-218`),
   **38 advisory PASS** (including `ACP-MCP-201`/`204`/`205` and
   `ACP-SESSION-006`), 5 informational PASS, **0 failures** (`conformant: true`).
-- **LLVM source-based coverage**: ACP v1 = **95.25%** (>= 95%), ACP v2 =
-  **95.10%** (>= 95%).
+- **LLVM source-based coverage**: ACP v1 = **95.21%** (>= 95%), ACP v2 =
+  **95.15%** (>= 95%).
 
-The release evidence checker (`check-conformance.py`) requires two full reports
-bound to the same packaged executable, its pre-test SHA-256 digest and explicit
-applicability reviews. A fixture verdict and passive binary handshake checks do
-not substitute for live native backend acceptance.
+The TCK runs against an isolated fixture. The signed macOS binaries were checked separately for protocol negotiation. These checks do not establish live ACP v2 execution against the native service.
 
 ## References
 

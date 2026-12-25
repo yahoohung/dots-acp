@@ -223,12 +223,11 @@ impl Backend for NativeEngine {
         )
     }
     fn unresolved_delivery(&self, session: &str) -> bool {
-        crate::journal::unresolved(
-            &self.store.state.journal(),
-            session,
-            self.store.state.read_active().as_ref(),
-        )
-        .unwrap_or(true)
+        let Ok(marker) = self.store.state.checked_active() else {
+            return true;
+        };
+        crate::journal::unresolved(&self.store.state.journal(), session, marker.as_ref())
+            .unwrap_or(true)
     }
     fn has_remote_work(&self) -> bool {
         true

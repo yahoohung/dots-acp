@@ -60,14 +60,26 @@ impl State {
         self.root.join("composer-sends.sqlite")
     }
     pub fn read_active(&self) -> Option<Correlation> {
-        let f = private_open(&self.root.join("active-turn.json"), false, false, false).ok()?;
+        self.checked_active().ok().flatten()
+    }
+    pub(crate) fn checked_active(&self) -> io::Result<Option<Correlation>> {
+        let f = match private_open(&self.root.join("active-turn.json"), false, false, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid native turn marker");
         let mut raw = Vec::new();
-        f.take(1025).read_to_end(&mut raw).ok()?;
+        f.take(1025).read_to_end(&mut raw)?;
         if raw.len() > 1024 {
-            return None;
+            return Err(invalid());
         }
-        let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-        Correlation::new(v["head"].as_str()?, v["tail"].as_str()?)
+        let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+        Correlation::new(
+            v["head"].as_str().ok_or_else(invalid)?,
+            v["tail"].as_str().ok_or_else(invalid)?,
+        )
+        .map(Some)
+        .ok_or_else(invalid)
     }
     pub fn mark_active(&self, c: &Correlation) -> io::Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(&self.root)?;
@@ -79,7 +91,7 @@ impl State {
         Ok(())
     }
     pub fn clear_active(&self, c: &Correlation) -> io::Result<()> {
-        if self.read_active().as_ref() == Some(c) {
+        if self.checked_active()?.as_ref() == Some(c) {
             fs::remove_file(self.root.join("active-turn.json"))?;
         }
         Ok(())

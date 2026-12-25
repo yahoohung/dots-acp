@@ -1,6 +1,6 @@
 # Dots ACP compatibility
 
-## Rust 0.5.0
+## Rust 0.5.1
 
 The default standalone server runs **stable ACP v1** (`protocolVersion == 1`)
 over newline-delimited JSON-RPC 2.0 on stdio, so existing ACP v1 and T3 Code
@@ -69,7 +69,9 @@ dual-protocol ACP v2) with a persistent state directory:
   leak check), **5 informational PASS**, **0 failures** across all tiers
   (`conformant: true`).
 - **LLVM source-based coverage (`./rust/check-coverage.sh --enforce`)**:
-  **ACP v1 scope = 95.25%** (>= 95.0%), **ACP v2 scope = 95.10%** (>= 95.0%).
+  **ACP v1 scope = 95.21%** (>= 95.0%), **ACP v2 scope = 95.15%** (>= 95.0%).
+
+Line coverage across all Rust source files was 86.73%. The protocol scopes above exclude native transport and other infrastructure.
 
 These fixture results verify the protocol router, handlers, and durable SQLite
 session history. They do not certify provider-side cancellation, private native
@@ -79,8 +81,8 @@ backend.
 ```sh
 cd rust
 ./check-coverage.sh --enforce --show-uncovered
-cargo build --locked --offline --release --example tck_fixture_agent
-fixture="${CARGO_TARGET_DIR:-target}/release/examples/tck_fixture_agent"
+cargo build --locked --offline --example tck_fixture_agent
+fixture="${CARGO_TARGET_DIR:-target}/debug/examples/tck_fixture_agent"
 acp-tck --protocol-version 1 --timeout 15 \
   --agent-env "DOTS_ACP_STATE_DIR=/tmp/dots-tck-v1" \
   --cancel-prompt 'TCK synthetic slow cancellation marker' -- "$fixture"

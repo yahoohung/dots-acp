@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS sent(message_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS receipts(run_id TEXT PRIMARY KEY,thread_id TEXT,head TEXT,tail TEXT,created INTEGER);
 CREATE TABLE IF NOT EXISTS receipt_session_scopes(run_id TEXT PRIMARY KEY,session_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS dispatched(run_id TEXT PRIMARY KEY REFERENCES receipts(run_id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS uncertain(run_id TEXT PRIMARY KEY REFERENCES receipts(run_id) ON DELETE CASCADE,saved INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS receipts_thread ON receipts(thread_id,created DESC);
 CREATE TABLE IF NOT EXISTS reply_parts(run_id TEXT,part INTEGER,final INTEGER,body TEXT,PRIMARY KEY(run_id,part)) WITHOUT ROWID;
 "#;
@@ -68,6 +69,64 @@ fn journal_db(path: &Path) -> Result<Connection, Failure> {
         .map_err(err)?;
     Ok(db)
 }
+const RETENTION: i64 = 7 * 86400;
+
+fn active_marker(receipt: &Receipt) -> Result<Option<Correlation>, Failure> {
+    let root = receipt
+        .journal
+        .parent()
+        .ok_or("Invalid receipt path")?
+        .to_owned();
+    crate::state::State { root }.checked_active().map_err(err)
+}
+
+// Never prune the only evidence during a concurrent reservation. The live
+// marker has no time limit. A displaced marker gets its own recovery window.
+fn prune(tx: &Connection, result: &Receipt) -> Result<(), Failure> {
+    let marker = active_marker(result)?;
+    tx.execute(
+        "DELETE FROM receipts WHERE created < ?1 AND run_id != ?2
+         AND NOT (head IS ?3 AND tail IS ?4)
+         AND NOT EXISTS (SELECT 1 FROM uncertain u WHERE u.run_id=receipts.run_id AND u.saved>=?1)",
+        params![
+            now() - RETENTION,
+            result.run,
+            marker.as_ref().map(|m| &m.head),
+            marker.as_ref().map(|m| &m.tail)
+        ],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "DELETE FROM reply_parts WHERE run_id NOT IN (SELECT run_id FROM receipts)",
+        [],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "DELETE FROM receipt_session_scopes WHERE run_id NOT IN (SELECT run_id FROM receipts)",
+        [],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+// The pre-Enter marker is durable even if the subsequent dispatch INSERT
+// fails. Under the physical lock, transfer its uncertainty before replacing
+// it. Never attribute a successful local write to a possible crash window.
+pub(crate) fn preserve_active(path: &Path, previous: &Correlation) -> Result<(), Failure> {
+    let db = journal_db(path)?;
+    let found = db
+        .execute(
+            "INSERT OR REPLACE INTO uncertain(run_id,saved)
+         SELECT run_id,? FROM receipts WHERE head=? AND tail=?",
+            params![now(), previous.head, previous.tail],
+        )
+        .map_err(err)?;
+    if found != 1 {
+        return Err("Active receipt missing or ambiguous.".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn reserve(
     mut result: Receipt,
     message_id: &str,
@@ -116,21 +175,7 @@ pub(crate) fn reserve(
     } else {
         format!("{prefix}{message_id}")
     };
-    tx.execute(
-        "DELETE FROM receipts WHERE created < ? AND run_id != ?",
-        params![now() - 7 * 86400, result.run],
-    )
-    .map_err(err)?;
-    tx.execute(
-        "DELETE FROM reply_parts WHERE run_id NOT IN (SELECT run_id FROM receipts)",
-        [],
-    )
-    .map_err(err)?;
-    tx.execute(
-        "DELETE FROM receipt_session_scopes WHERE run_id NOT IN (SELECT run_id FROM receipts)",
-        [],
-    )
-    .map_err(err)?;
+    prune(&tx, &result)?;
     let c = Correlation::random();
     if logical {
         result.session = Some(session.to_string());
@@ -166,21 +211,7 @@ pub(crate) fn reserve_standalone(
     let mut journal = journal_db(&result.journal)?;
     let tx = journal.transaction().map_err(err)?;
     tx.execute_batch(SCHEMA).map_err(err)?;
-    tx.execute(
-        "DELETE FROM receipts WHERE created < ? AND run_id != ?",
-        params![now() - 7 * 86400, result.run],
-    )
-    .map_err(err)?;
-    tx.execute(
-        "DELETE FROM reply_parts WHERE run_id NOT IN (SELECT run_id FROM receipts)",
-        [],
-    )
-    .map_err(err)?;
-    tx.execute(
-        "DELETE FROM receipt_session_scopes WHERE run_id NOT IN (SELECT run_id FROM receipts)",
-        [],
-    )
-    .map_err(err)?;
+    prune(&tx, &result)?;
     let c = Correlation::random();
     if logical {
         result.session = Some(session.to_string());
@@ -263,6 +294,21 @@ pub fn record_batch(receipt: &Receipt, parts: &[Part]) -> Result<bool, Failure> 
                 .into(),
         );
     }
+    // Part bodies are UTF-8. SQLite length(TEXT) counts characters, not
+    // bytes. Include the separators added when merging persisted snapshots.
+    let bytes: i64 = tx
+        .query_row(
+            "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) + 2*MAX(COUNT(*)-1,0)
+         FROM reply_parts WHERE run_id=?",
+            [&receipt.run],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if bytes > crate::framing::MAX_REPLY_BYTES as i64 {
+        return Err(
+            "Combined reply exceeds the transport limit. Original receipt preserved.".into(),
+        );
+    }
     tx.commit().map_err(err)?;
     Ok(finals == 1 && first == Some(1) && last.map(u32::from) == Some(count))
 }
@@ -271,6 +317,14 @@ pub fn record_batch(receipt: &Receipt, parts: &[Part]) -> Result<bool, Failure> 
 const INCOMPLETE: &str = "NOT EXISTS(SELECT 1 FROM reply_parts p WHERE p.run_id=r.run_id
     GROUP BY p.run_id HAVING MIN(part)=1 AND COUNT(*)=MAX(part)
     AND SUM(final)=1 AND MAX(CASE WHEN final=1 THEN part END)=MAX(part))";
+
+fn archived(db: &Connection) -> Result<&'static str, Failure> {
+    Ok(if has_table(db, "uncertain")? {
+        "uncertain"
+    } else {
+        "(SELECT NULL AS run_id,NULL AS saved WHERE 0)"
+    })
+}
 
 fn has_table(db: &Connection, table: &str) -> Result<bool, Failure> {
     db.query_row(
@@ -295,6 +349,7 @@ pub(crate) fn unresolved(
     if !has_table(&db, "receipt_session_scopes")? {
         return Ok(marker.is_some());
     }
+    let archived = archived(&db)?;
     let pending = if has_table(&db, "dispatched")? {
         "EXISTS(SELECT 1 FROM dispatched d WHERE d.run_id=r.run_id)"
     } else {
@@ -303,13 +358,14 @@ pub(crate) fn unresolved(
     db.query_row(
         &format!(
         "SELECT EXISTS(SELECT 1 FROM receipts r JOIN receipt_session_scopes s ON r.run_id=s.run_id
-         WHERE s.session_id=? AND ((r.head=? AND r.tail=?) OR
-          (r.created>=? AND {pending} AND {INCOMPLETE})))"),
+         LEFT JOIN {archived} u ON u.run_id=r.run_id
+         WHERE s.session_id=?1 AND ((r.head=?2 AND r.tail=?3) OR
+          ((u.saved>=?4 OR (r.created>=?4 AND {pending})) AND {INCOMPLETE})))"),
         params![
             session,
             marker.map(|m| &m.head),
             marker.map(|m| &m.tail),
-            now() - 7 * 86400
+            now() - RETENTION
         ],
         |r| r.get(0),
     )
@@ -336,23 +392,18 @@ pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Pa
     } else {
         "(SELECT NULL AS run_id)"
     };
-    let state = crate::state::State {
-        root: receipt
-            .journal
-            .parent()
-            .ok_or("Invalid receipt path")?
-            .to_owned(),
-    };
-    let active = state.read_active();
-    // Both interpolated fragments are fixed schema constants. Only matching
-    // receipts with evidence are eligible for a user-initiated readback.
+    let active = active_marker(receipt)?;
+    let archived = archived(&db)?;
+    // All interpolated table names and predicates are fixed schema constants.
     let sql = format!(
         "SELECT r.run_id,r.head,r.tail,s.session_id
         FROM receipts r LEFT JOIN {scope} s ON s.run_id=r.run_id
         LEFT JOIN {sent} d ON d.run_id=r.run_id
-        WHERE r.thread_id=?1 AND r.created>=?2 AND s.session_id IS ?3
+        LEFT JOIN {archived} u ON u.run_id=r.run_id
+        WHERE r.thread_id=?1 AND s.session_id IS ?3
+          AND (r.created>=?2 OR u.saved>=?2 OR (r.head=?6 AND r.tail=?7))
           AND (?4=0 OR r.run_id=?5)
-          AND (?4 OR (r.head=?6 AND r.tail=?7) OR d.run_id IS NOT NULL
+          AND (?4 OR u.saved>=?2 OR (r.head=?6 AND r.tail=?7) OR d.run_id IS NOT NULL
                OR EXISTS(SELECT 1 FROM reply_parts p WHERE p.run_id=r.run_id))
         ORDER BY (r.head=?6 AND r.tail=?7) DESC,
           {INCOMPLETE} DESC,
@@ -363,7 +414,7 @@ pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Pa
             &sql,
             params![
                 receipt.thread,
-                now() - 7 * 86400,
+                now() - RETENTION,
                 receipt.session,
                 exact,
                 receipt.run,

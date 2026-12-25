@@ -3,7 +3,7 @@
 use crate::{
     framing::{self, Capture, Part, Snapshot},
     pty_io::PtyIo,
-    readiness::{self, Activity},
+    readiness::{self, Activity, EntryRetry},
     receipt::Receipt,
     state::State,
 };
@@ -62,6 +62,10 @@ struct Terminal {
     // reaping the child so shutdown cannot wait on unread terminal output.
     io: PtyIo,
     _process: NativeProcess,
+    #[cfg(test)]
+    connection_attempt: usize,
+    #[cfg(test)]
+    retried: bool,
 }
 impl Terminal {
     fn start(cli: &Path, cwd: &Path, profile: Option<&Path>) -> Result<Self, Failure> {
@@ -107,6 +111,10 @@ impl Terminal {
         Ok(Self {
             io,
             _process: NativeProcess(Some(child)),
+            #[cfg(test)]
+            connection_attempt: 0,
+            #[cfg(test)]
+            retried: false,
         })
     }
     fn write(&mut self, bytes: &[u8], cancel: &AtomicBool) -> io::Result<()> {
@@ -129,10 +137,10 @@ impl Terminal {
         let Some(c) = receipt.correlation.as_ref() else {
             return Ok(());
         };
-        let ready = readiness::empty_ready(&self.rows(), true)
+        let ready = readiness::room_ready(&self.rows(), true)
             || self
                 .wait(cancel, Duration::from_secs(3), |r| {
-                    readiness::empty_ready(r, true)
+                    readiness::room_ready(r, true)
                 })
                 .unwrap_or(false);
         if !ready {
@@ -227,6 +235,18 @@ impl Terminal {
             if status.is_ok() && readiness::empty_ready(&rows, steer) {
                 return Ok(());
             }
+            if status.is_ok()
+                && readiness::room_ready(&rows, steer)
+                && readiness::composer_visible(&rows, true)
+            {
+                return Err(Failure::before(
+                    50,
+                    "Dot composer is not empty; nothing was sent.",
+                ));
+            }
+            if status.is_ok() && self.retry_rejected_entry(&rows, cancel)? {
+                continue;
+            }
             let fault = crate::native_fault::before(&rows);
             // On a reconnect old history may paint before the live footer.
             // Require a sustained error while not ready, or an exited CLI.
@@ -271,6 +291,7 @@ impl Terminal {
         cancel: &AtomicBool,
         timeout: Duration,
         condition: impl Fn(&[String]) -> bool,
+        key: &[u8],
         missing: Failure,
     ) -> Result<(), Failure> {
         let stop = Instant::now() + timeout;
@@ -280,7 +301,7 @@ impl Terminal {
                 return Err(Failure::before(41, "Cancelled before submit"));
             }
             let rows = self.rows();
-            if condition(&rows) {
+            if status.is_ok() && condition(&rows) && self.entry_key(key, cancel)? {
                 return Ok(());
             }
             if let Some(kind) = crate::native_fault::before(&rows) {
@@ -296,33 +317,69 @@ impl Terminal {
         Err(missing)
     }
     fn open_dot(&mut self, cancel: &AtomicBool) -> Result<(), Failure> {
-        let io_fail = |_: io::Error| {
-            Failure::before(
-                51,
-                "Dot CLI closed before accepting input; nothing was sent.",
-            )
-        };
         self.wait_native_entry(
             cancel,
             Duration::from_secs(20),
-            |r| r.iter().any(|l| l.contains("for shortcuts")),
+            readiness::coding_ready,
+            b"/dot",
             Failure::before(
                 47,
-                "Dot CLI startup screen was not detected; nothing was sent.",
+                "Dot CLI coding thread did not finish starting; nothing was sent.",
             ),
         )?;
-        self.write(b"/dot", cancel).map_err(io_fail)?;
+        let retry = EntryRetry::arm(&self.rows());
         self.wait_native_entry(
             cancel,
             Duration::from_secs(6),
-            |r| r.iter().any(|l| l.contains("open your Dot conversation")),
+            readiness::dot_picker,
+            b"\r",
             Failure::before(
                 48,
                 "Dot command picker did not confirm /dot; nothing was sent.",
             ),
         )?;
-        self.write(b"\r", cancel).map_err(io_fail)?;
+        self.io.entry = retry;
         Ok(())
+    }
+
+    fn entry_key(&mut self, key: &[u8], cancel: &AtomicBool) -> Result<bool, Failure> {
+        self.io.entry_key(key, cancel).map_err(|_| {
+            if cancel.load(Ordering::Acquire) {
+                Failure::before(41, "Cancelled before submit")
+            } else {
+                Failure::before(51, "Dot CLI entry was interrupted; nothing was sent.")
+            }
+        })
+    }
+
+    // Advance by one key only. In particular, never wait for a retry picker
+    // inside readback: the next paint may itself contain a matching FINAL.
+    fn retry_rejected_entry(
+        &mut self,
+        rows: &[String],
+        cancel: &AtomicBool,
+    ) -> Result<bool, Failure> {
+        self.io.entry.settle(rows);
+        match self.io.entry {
+            EntryRetry::Rejected if readiness::coding_ready(rows) => {
+                if !self.entry_key(b"/dot", cancel)? {
+                    return Ok(false);
+                }
+                self.io.entry = EntryRetry::WaitingForPicker;
+                #[cfg(test)]
+                {
+                    self.retried = true;
+                }
+            }
+            EntryRetry::WaitingForPicker if readiness::dot_picker(rows) => {
+                if !self.entry_key(b"\r", cancel)? {
+                    return Ok(false);
+                }
+                self.io.entry = EntryRetry::Disabled;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 }
 fn paste_verified(
@@ -335,10 +392,8 @@ fn paste_verified(
 ) -> Result<(), Failure> {
     let fail = || Failure::before(50, "Dot draft was not confirmed; nothing was sent.");
     let draft_text = format!("{body}{frame}");
-    // Small body+frame is one native bracketed paste, so fresh
-    // correlation markers prove acceptance of that atomic event. For
-    // folded drafts, require fresh native body evidence AND the separate
-    // visible, unique frame. No footer-only or stale-placeholder submit.
+    // First require fresh paste evidence. Immediately before submission
+    // verify all of the text, scope, frame and chips together.
     if draft_text.chars().count() <= readiness::NATIVE_LARGE_PASTE_CHARS {
         let proof = readiness::DraftProof::frame(c, &terminal.rows());
         terminal
@@ -369,8 +424,6 @@ fn paste_verified(
             return Err(fail());
         }
         let frame_proof = readiness::DraftProof::frame(c, &terminal.rows());
-        let require_body_after_frame =
-            body.chars().count() > readiness::NATIVE_LARGE_PASTE_CHARS || body.lines().count() <= 4;
         terminal
             .write(&framing::paste_packet(frame).map_err(|_| fail())?, cancel)
             .map_err(|_| fail())?;
@@ -378,7 +431,7 @@ fn paste_verified(
             .wait(cancel, Duration::from_secs(5), |rows| {
                 readiness::draft_ready(rows, steer)
                     && frame_proof.observed(rows)
-                    && (!require_body_after_frame || body_proof.observed(rows))
+                    && body_proof.observed(rows)
             })
             .map_err(|_| fail())?
         {
@@ -542,6 +595,10 @@ impl NativeTransport {
             }
             let result = Terminal::start(&self.cli, cwd, self.isolated_profile.as_deref())
                 .and_then(|mut terminal| {
+                    #[cfg(test)]
+                    {
+                        terminal.connection_attempt = attempt + 1;
+                    }
                     terminal.open_dot(cancel)?;
                     terminal.wait_ready(
                         cancel,
@@ -557,7 +614,9 @@ impl NativeTransport {
                         && matches!(failure.code, 44 | 47 | 48 | 51)
                         && !cancel.load(Ordering::Acquire) =>
                 {
-                    continue
+                    #[cfg(test)]
+                    eprintln!("initial connection failed before draft: {}", failure.code);
+                    continue;
                 }
                 Err(failure) => return Err(failure),
             }
@@ -607,7 +666,9 @@ impl NativeTransport {
                 ),
             })?;
         let current_body = prepare_body()?;
-        let active = self.state.read_active();
+        let active = self.state.checked_active().map_err(|_| {
+            Failure::before(50, "Cannot verify prior native turn; nothing was sent.")
+        })?;
         let target = framing::resolve_steer(
             receipt.steer_from.as_ref(),
             &receipt.lineage,
@@ -623,6 +684,7 @@ impl NativeTransport {
         framing::paste_packet(&draft_text)
             .map_err(|_| Failure::before(41, "Invalid terminal text"))?;
         let mut terminal = self.connect_ready(cwd, steer, cancel)?;
+        let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
         // A reconnect can take time. Do not stage a superseded request.
         if prepare_body()? != current_body {
             return Err(Failure::before(
@@ -650,41 +712,88 @@ impl NativeTransport {
         if cancel.load(Ordering::Acquire) {
             return Err(Failure::before(41, "Cancelled before submit"));
         }
-        // Recheck inside the physical lock, after all potentially long waits.
-        // No stale receipt may commit its native draft.
-        if prepare_body()? != current_body {
-            return Err(Failure::before(
-                41,
-                "T3 owner context changed before submit; nothing was sent.",
-            ));
-        }
-        if cancel.load(Ordering::Acquire) {
-            return Err(Failure::before(41, "Cancelled before submit"));
-        }
-        let mut prior_notices = crate::native_fault::restored_notices(&terminal.history_rows(), c);
-        prior_notices.extend(crate::native_fault::quoted_restored_notices(&current_body));
-        self.state.mark_active(c).map_err(|_| draft_fail())?;
-        // The submit is exactly one byte. Our nonblocking writer returns Ok
-        // only when that byte has been accepted by the kernel. A cancellation
-        // that wins before it is written must not overwrite an older marker.
-        dispatch.store(true, Ordering::Release);
-        if terminal.write(b"\r", cancel).is_err() {
-            dispatch.store(false, Ordering::Release);
-            let restored = match active.as_ref() {
-                Some(previous) => self.state.mark_active(previous),
-                None => self.state.clear_active(c),
-            };
-            if restored.is_err() {
-                return Err(Failure::before(
+        if let Some(previous) = active
+            .as_ref()
+            .filter(|_| receipt.journal == self.state.journal())
+        {
+            crate::journal::preserve_active(&receipt.journal, previous).map_err(|_| {
+                Failure::before(
                     50,
-                    "Draft was not submitted; could not restore native receipt marker.",
-                ));
-            }
-            return Err(Failure::before(
-                50,
-                "Draft was not submitted; nothing was sent.",
-            ));
+                    "Cannot preserve the previous native turn; nothing was sent.",
+                )
+            })?;
         }
+        // The marker covers a crash immediately before or after Enter. It
+        // remains distinct from the post-write dispatch evidence.
+        self.state.mark_active(c).map_err(|_| draft_fail())?;
+        let submit = (|| {
+            let stop = Instant::now() + Duration::from_secs(2);
+            loop {
+                let rows = terminal.rows();
+                if !readiness::composer_visible(&rows, true) {
+                    if let Some(kind) = crate::native_fault::before(&rows) {
+                        return Err(Failure::native(kind, false));
+                    }
+                }
+                if !readiness::coherent_draft(
+                    &rows,
+                    &trailer,
+                    &current_body,
+                    &frame,
+                    images.len(),
+                    steer,
+                ) || !image_proofs
+                    .iter()
+                    .all(|proof| proof.observed_beyond(&rows, visible))
+                {
+                    return Err(draft_fail());
+                }
+                let mut prior_notices =
+                    crate::native_fault::restored_notices(&terminal.history_rows(), c);
+                prior_notices.extend(crate::native_fault::quoted_restored_notices(&current_body));
+                if prepare_body()? != current_body {
+                    return Err(Failure::before(
+                        41,
+                        "T3 owner context changed before submit; nothing was sent.",
+                    ));
+                }
+                if cancel.load(Ordering::Acquire) {
+                    return Err(Failure::before(41, "Cancelled before submit"));
+                }
+                if Instant::now() >= stop {
+                    return Err(draft_fail());
+                }
+                // Unlike paste writes this one-byte write must never follow
+                // unexamined PTY output. Recheck both screen and owner.
+                if terminal
+                    .io
+                    .entry_key(b"\r", cancel)
+                    .map_err(|_| draft_fail())?
+                {
+                    dispatch.store(true, Ordering::Release);
+                    return Ok(prior_notices);
+                }
+                terminal
+                    .read(Duration::from_millis(50), cancel)
+                    .map_err(|_| draft_fail())?;
+            }
+        })();
+        let prior_notices = match submit {
+            Ok(notices) => notices,
+            Err(failure) => {
+                let restored = match active.as_ref() {
+                    Some(previous) => self.state.mark_active(previous),
+                    None => self.state.clear_active(c),
+                };
+                restored.map_err(|_| {
+                    Failure::before(
+                        50,
+                        "Draft was not submitted; could not restore native receipt marker.",
+                    )
+                })?;
+                return Err(failure);
+            }
+        };
         if receipt.journal == self.state.journal() {
             crate::journal::record_dispatch(receipt).map_err(|_| {
                 Failure::after(
@@ -694,15 +803,14 @@ impl NativeTransport {
         }
         let deadline = Instant::now() + policy.hard_limit;
         let mut capture = Capture::default();
-        let mut unknown_since = None;
         let mut idle_since = None;
-        let mut last_visible = terminal.rows();
         let mut last_progress = Instant::now();
         while Instant::now() < deadline {
             let status = terminal.read(Duration::from_millis(250), cancel);
             // A single frame can scroll out of the visible terminal before
             // FINAL is rendered; parse retained scrollback as well.
             let rows = terminal.history_rows();
+            let known_parts = capture.observed_count();
             for part in capture
                 .consume(framing::parts(
                     rows.iter().map(String::as_str),
@@ -732,13 +840,13 @@ impl NativeTransport {
             }
             let now = Instant::now();
             let visible = terminal.rows();
-            if visible != last_visible {
+            // A spinner, clock or already observed frame is not progress.
+            // New correlated parts count even if a gap delays publication.
+            if capture.observed_count() > known_parts {
                 last_progress = now;
-                last_visible = visible.clone();
             }
             match readiness::activity(&visible) {
                 Activity::Idle => {
-                    unknown_since = None;
                     let start = *idle_since.get_or_insert(now);
                     if now.duration_since(start) >= policy.idle_without_final {
                         return Err(Failure::after("Native Dot is idle without a matching FINAL; delivery unconfirmed. Nothing was resent."));
@@ -746,16 +854,15 @@ impl NativeTransport {
                 }
                 Activity::Unknown => {
                     idle_since = None;
-                    let start = *unknown_since.get_or_insert(now);
-                    if now.duration_since(start) >= policy.unknown_without_progress
-                        && now.duration_since(last_progress) >= policy.unknown_without_progress
-                    {
+                    // Idle and unknown can alternate on a repaint. Neither
+                    // constitutes progress or starts a fresh wait budget.
+                    if now.duration_since(last_progress) >= policy.unknown_without_progress {
                         return Err(Failure::after("Native Dot activity and delivery are unconfirmed; no progress before timeout. Nothing was resent."));
                     }
                 }
                 Activity::Working => {
+                    last_progress = now;
                     idle_since = None;
-                    unknown_since = None;
                 }
             }
             if status.is_err() {
@@ -845,13 +952,15 @@ impl NativeTransport {
             while Instant::now() < stop {
                 let status = terminal.read(Duration::from_millis(500), cancel);
                 let rows = terminal.history_rows();
-                evidence
-                    .observe(framing::parts(
-                        rows.iter().map(String::as_str),
-                        c,
-                        receipt.session.as_deref(),
-                    ))
-                    .map_err(Failure::integrity)?;
+                let parts = framing::parts(
+                    rows.iter().map(String::as_str),
+                    c,
+                    receipt.session.as_deref(),
+                );
+                if !parts.is_empty() {
+                    terminal.io.entry = EntryRetry::Disabled;
+                }
+                evidence.observe(parts).map_err(Failure::integrity)?;
                 if evidence.complete() {
                     let result = evidence.into_parts();
                     if persist(&result)? {
@@ -864,7 +973,13 @@ impl NativeTransport {
                 if status.is_err() {
                     break;
                 }
-                if readiness::empty_ready(&terminal.rows(), false) {
+                let visible = terminal.rows();
+                match terminal.retry_rejected_entry(&visible, cancel) {
+                    Ok(true) => continue,
+                    Err(_) => break,
+                    Ok(false) => {}
+                }
+                if readiness::room_ready(&visible, false) {
                     saw_healthy_snapshot = true;
                     let start = *idle_since.get_or_insert_with(Instant::now);
                     if start.elapsed() >= Duration::from_secs(1) {
@@ -905,7 +1020,11 @@ mod live_native_probe {
         let _lock = state
             .acquire(&cancel, Instant::now(), false)
             .expect("shared terminal available");
-        let home = PathBuf::from(std::env::var_os("HOME").expect("home"));
+        let home = PathBuf::from(
+            std::env::var_os("DOTS_ACP_ACCEPTANCE_CWD")
+                .or_else(|| std::env::var_os("HOME"))
+                .expect("probe cwd"),
+        );
         let transport = NativeTransport {
             cli: PathBuf::from(crate::auth::CLI),
             state,
@@ -915,7 +1034,10 @@ mod live_native_probe {
             .connect_ready(&home, false, &cancel)
             .expect("native composer idle after bounded reconnect; no message sent");
         assert!(readiness::empty_ready(&terminal.rows(), false));
-        println!("native idle snapshot confirmed; no message sent");
+        println!(
+            "native idle snapshot confirmed; no message sent; connection_attempt={} retried={}",
+            terminal.connection_attempt, terminal.retried
+        );
     }
 
     #[test]
@@ -938,14 +1060,23 @@ mod live_native_probe {
         for body in [
             "synthetic no-send draft".to_string(),
             "synthetic long no-send draft ".repeat(65),
+            "line123456\n".repeat(80),
+            "短訊測試中英混排".repeat(70),
+            "x".repeat(930),
         ] {
             let mut terminal = transport
                 .connect_ready(&home, true, &cancel)
                 .expect("native composer ready before draft");
+            let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
             let c = crate::framing::Correlation::random();
             let frame = framing::reply_frame(&c, Some(&"a".repeat(32)), false, None).unwrap();
             paste_verified(&mut terminal, &body, &frame, &c, true, &cancel)
                 .expect("native draft proof; never submitted");
+            assert!(
+                readiness::coherent_draft(&terminal.rows(), &trailer, &body, &frame, 0, true),
+                "incoherent synthetic draft, chars={}",
+                body.chars().count()
+            );
             println!(
                 "native draft characters={}, fresh body/frame evidence=true; no submit",
                 body.chars().count() + frame.chars().count()
@@ -980,6 +1111,7 @@ mod live_native_probe {
         let mut terminal = transport
             .connect_ready(&home, true, &cancel)
             .expect("native composer available");
+        let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
         let proofs = stage_images(&mut terminal, &paths, &cancel).expect("fresh image chips");
         let body = "synthetic no-send image validation";
         let c = crate::framing::Correlation::random();
@@ -993,6 +1125,14 @@ mod live_native_probe {
             &cancel,
         )
         .expect("both image chips remain; never submitted");
+        assert!(readiness::coherent_draft(
+            &terminal.rows(),
+            &trailer,
+            body,
+            &frame,
+            2,
+            true
+        ));
         println!("native two-image draft verified; no submit");
     }
 }

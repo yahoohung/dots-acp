@@ -94,9 +94,9 @@ def receive(end):
   if not c:raise EOFError()
   d+=c
  return d
-show("? for shortcuts")
+show("model: fixture\r\ndirectory: .\r\n────────\r\n› Ask Codex to do anything\r\n────────\r\n? for shortcuts")
 assert receive(b"/dot")==b"/dot"
-show("open your Dot conversation")
+show("model: fixture\r\ndirectory: .\r\n› /dot  open your Dot conversation\r\n────────\r\n› /dot\r\n────────")
 assert receive(b"\r")==b"\r"
 if os.path.exists("submitted.fixture"):
  head,tail,sid=open("submitted.fixture").read().splitlines()
@@ -456,9 +456,9 @@ def recv(end):
         if not c: raise EOFError()
         d += c
     return d
-show("? for shortcuts")
+show("model: fixture\r\ndirectory: .\r\n────────\r\n› Ask Codex to do anything\r\n────────\r\n? for shortcuts")
 assert recv(b"/dot") == b"/dot"
-show("open your Dot conversation")
+show("model: fixture\r\ndirectory: .\r\n› /dot  open your Dot conversation\r\n────────\r\n› /dot\r\n────────")
 assert recv(b"\r") == b"\r"
 footer = "Dot · idle · ⌃/ to switch · ⌃c to close"
 show("? for shortcuts · " + footer)

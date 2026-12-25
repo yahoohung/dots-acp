@@ -36,23 +36,25 @@ You’ll need [ChatGPT for Mac](https://openai.com/chatgpt/download/) in your Ap
 
 ## Install
 
+Version 0.5.1 fixes a startup race that could leave the Dot CLI waiting for an editor. If the CLI rejects the first attempt to open the editor, Dots can try opening it once more before submission. If delivery is uncertain, use [reply recovery](#recover-a-reply) in the original conversation before sending anything again.
+
 Both macOS builds are signed with a Developer ID certificate and notarized by Apple. You don’t need Rust to install either build.
 
-Run this in Terminal to install or upgrade to [v0.5.0](https://github.com/yahoohung/dots-acp/releases/tag/v0.5.0). The [installer](https://github.com/yahoohung/dots-acp/blob/v0.5.0/install.sh) picks the right build for your Mac and verifies its SHA-256 checksum and code signature.
+Run this in Terminal to install or upgrade to [v0.5.1](https://github.com/yahoohung/dots-acp/releases/tag/v0.5.1). The [installer](https://github.com/yahoohung/dots-acp/blob/v0.5.1/install.sh) picks the right build for your Mac and verifies its SHA-256 checksum and code signature.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.5.0/install.sh -o install-dots-acp.sh &&
+curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.5.1/install.sh -o install-dots-acp.sh &&
   sh install-dots-acp.sh
 ```
 
-**Copy the full path** after `Installed`. You’ll use it in your client. The last line should read `0.5.0`. If you’re upgrading, restart the **Dots** (`dots-acp`) server in your client.
+**Copy the full path** after `Installed`. You’ll use it in your client. The last line should read `0.5.1`. If you’re upgrading, restart the **Dots** (`dots-acp`) server in your client.
 
 <details>
 <summary>Manual downloads and Intel compatibility</summary>
 
 ### Manual downloads
 
-[Apple silicon](https://github.com/yahoohung/dots-acp/releases/download/v0.5.0/dots-acp-0.5.0-darwin-aarch64.tar.gz) · [Intel](https://github.com/yahoohung/dots-acp/releases/download/v0.5.0/dots-acp-0.5.0-darwin-x86_64.tar.gz) · [SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.5.0/SHA256SUMS)
+[Apple silicon](https://github.com/yahoohung/dots-acp/releases/download/v0.5.1/dots-acp-0.5.1-darwin-aarch64.tar.gz) · [Intel](https://github.com/yahoohung/dots-acp/releases/download/v0.5.1/dots-acp-0.5.1-darwin-x86_64.tar.gz) · [SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.5.1/SHA256SUMS)
 
 Verify the archive against the checksums, extract `dots-acp`, and move it to `~/.local/bin` to use the commands below. The prebuilt adapter requires no Node.js, Python, or Homebrew.
 
@@ -107,7 +109,7 @@ Select **Dots** in your client, start a conversation, and send a short message s
 
 ## ACP v2 preview
 
-By default, `dots-acp` serves **stable ACP v1** so existing clients (including T3 Code) experience no preview protocol changes. In `v0.5.0`, you can opt into the ACP v2 preview with server flags:
+By default, `dots-acp` serves **stable ACP v1** so existing clients (including T3 Code) experience no preview protocol changes. To try the ACP v2 preview, choose one of the following flags.
 
 | Flag | Behavior |
 | --- | --- |
@@ -137,7 +139,7 @@ Canceling stops updates in your client. Dots may still finish the work, so repea
 
 ## Supported features
 
-| Feature | Support in v0.5.0 |
+| Feature | Support in v0.5.1 |
 | --- | --- |
 | Platform | macOS on Apple silicon and Intel. No Windows or Linux builds. |
 | Clients | T3 Code and compatible ACP v1 clients over stdio on macOS by default. Opt-in ACP v2 preview via `--experimental-acp-v2` (auto-negotiates v1 and v2) or `--acp-v2` (v2 only). `--t3-compat` stays on ACP v1. |
@@ -146,7 +148,7 @@ Canceling stops updates in your client. Dots may still finish the work, so repea
 | Tools | Standalone v1 and v2 sessions can use local [MCP](https://modelcontextprotocol.io/) servers over stdio. Each tool call requires client approval. The adapter’s MCP integration is disabled in `--t3-compat` mode. HTTP and SSE are unsupported. |
 | Authentication | ChatGPT sign-in through the native CLI (`--isolated-profile` adds Terminal Auth; ACP v2 preview adds `auth/status`). Doesn’t accept OpenAI API keys. Third-party tools may require their own credentials or software. |
 
-**Compatibility testing.** Version 0.5.0 passed all 41/41 mandatory requirements in the [official ACP v1 conformance suite](https://agentclientprotocol.com/libraries/testing) and 30 mandatory + 88 capability requirements (0 failures; 4 conditional mandatory skips when `authMethods` is empty or no agent-initiated request occurs) in the ACP v2 preview suite with an isolated test backend. See [ACP-COMPATIBILITY.md](ACP-COMPATIBILITY.md) for the exact pinned revisions and coverage report. The native CLI and T3 Code integration were tested separately. Available features depend on your client.
+**Compatibility testing.** Version 0.5.1 passed all 41/41 mandatory requirements in the [official ACP v1 conformance suite](https://agentclientprotocol.com/libraries/testing) and 30 mandatory + 88 capability requirements (0 failures; 4 conditional mandatory skips when `authMethods` is empty or no agent-initiated request occurs) in the ACP v2 preview suite with an isolated test backend. See [ACP-COMPATIBILITY.md](ACP-COMPATIBILITY.md) for the exact pinned revisions and coverage report. The native CLI and T3 Code integration were tested separately. Available features depend on your client.
 
 ## Usage limits
 

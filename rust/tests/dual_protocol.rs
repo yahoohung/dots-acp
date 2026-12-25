@@ -441,3 +441,84 @@ fn router_auto_mode_exits_promptly_on_shutdown_while_idle_before_initialize() {
     assert!(done, "router stayed blocked on stdin after shutdown signal");
     assert!(handle.join().unwrap().is_ok());
 }
+
+#[test]
+fn auto_router_reports_read_and_write_failures_before_negotiation() {
+    struct BrokenPipe;
+    impl std::io::Read for BrokenPipe {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("input disconnected"))
+        }
+    }
+    impl Write for BrokenPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("output disconnected"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(dir.path().join("state")).unwrap();
+    let backend = Arc::new(SyntheticBackend {
+        history_path: state.root.join("v1-history.sqlite"),
+    });
+    let config = || ServeConfig {
+        mode: ProtocolMode::Auto,
+        state: &state,
+        isolated: false,
+        v1_options: Options {
+            logical: true,
+            t3_compat: false,
+        },
+    };
+    let out = SharedOut::default();
+    assert_eq!(
+        serve_io(
+            BrokenPipe,
+            out.clone(),
+            backend.clone(),
+            config(),
+            Arc::default()
+        ),
+        Err("input disconnected".into())
+    );
+    assert!(out.0.lock().unwrap().is_empty());
+    for request in [
+        "[]",
+        r#"{"jsonrpc":"2.0","id":1,"method":"session/new"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":0}}"#,
+    ] {
+        assert_eq!(
+            serve_io(
+                Cursor::new(format!("{request}\n")),
+                BrokenPipe,
+                backend.clone(),
+                config(),
+                Arc::default()
+            ),
+            Err("output disconnected".into())
+        );
+    }
+    assert!(!backend.history_path.exists());
+}
+
+#[test]
+fn auto_router_preserves_ids_on_missing_method_and_missing_version() {
+    let replies = run_lines(
+        &[
+            r#"{"jsonrpc":"2.0","id":"missing"}"#,
+            r#"{"jsonrpc":"2.0","method":"initialize","id":7}"#,
+            r#"{"jsonrpc":"2.0","method":"initialize","id":8,"params":{"protocolVersion":1,"clientCapabilities":{}}}"#,
+        ],
+        ProtocolMode::Auto,
+    );
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["id"], "missing");
+    assert_eq!(replies[0]["error"]["code"], -32600);
+    assert_eq!(replies[1]["id"], 7);
+    assert_eq!(replies[1]["error"]["code"], -32602);
+    assert_eq!(replies[2]["id"], 8);
+    assert_eq!(replies[2]["result"]["protocolVersion"], 1);
+}

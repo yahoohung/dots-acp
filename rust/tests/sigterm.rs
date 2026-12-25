@@ -75,7 +75,7 @@ fn termination_child_harness() {
         PathBuf::from(std::env::var_os("DOTS_ACP_SIGTERM_FIXTURE").expect("fixture directory"));
     let state = State::open(root.join("state")).unwrap();
     let cli = root.join("fake-cli");
-    fs::write(&cli,"#!/usr/bin/env python3\nimport os,signal,time\nsignal.signal(signal.SIGHUP,signal.SIG_IGN)\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nopen('child.pid','w').write(str(os.getpid()))\ntime.sleep(20)\n").unwrap();
+    fs::write(&cli,"#!/usr/bin/env python3\nimport os,signal,time\nsignal.signal(signal.SIGHUP,signal.SIG_IGN)\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nwith open('child.pid.tmp','x') as pid: pid.write(str(os.getpid()))\nos.replace('child.pid.tmp','child.pid')\ntime.sleep(20)\n").unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
     let shutdown = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, shutdown.clone()).unwrap();

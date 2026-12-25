@@ -3,6 +3,7 @@
 //! Read and write on the same owned master descriptor. Draining terminal
 //! output while pasting avoids a full-duplex pipe deadlock.
 
+use crate::readiness::EntryRetry;
 use portable_pty::MasterPty;
 use std::{
     io,
@@ -14,13 +15,14 @@ use std::{
 const TICK: Duration = Duration::from_millis(100);
 const WRITE_BUDGET: Duration = Duration::from_secs(15);
 const ROWS: u16 = 180;
-const COLS: u16 = 768;
+pub(crate) const COLS: u16 = 768;
 const HISTORY: usize = 640;
 
 pub struct PtyIo {
     _master: Box<dyn MasterPty + Send>,
     fd: RawFd,
     screen: vt100::Parser,
+    pub(crate) entry: EntryRetry,
 }
 
 impl PtyIo {
@@ -37,6 +39,7 @@ impl PtyIo {
         Ok(Self {
             _master: master,
             fd,
+            entry: EntryRetry::Disabled,
             screen: vt100::Parser::new(ROWS, COLS, HISTORY),
         })
     }
@@ -86,7 +89,12 @@ impl PtyIo {
         // SAFETY: buffer is valid and writable, fd is nonblocking and owned.
         let count = unsafe { libc::read(self.fd, bytes.as_mut_ptr().cast(), bytes.len()) };
         if count > 0 {
-            self.screen.process(&bytes[..count as usize]);
+            let data = &bytes[..count as usize];
+            self.screen.process(data);
+            if self.entry != EntryRetry::Disabled {
+                let rows = self.rows();
+                self.entry.observe(data, &rows);
+            }
             return Ok(());
         }
         if count == 0 {
@@ -104,6 +112,27 @@ impl PtyIo {
         } else {
             Err(error)
         }
+    }
+
+    // Entry keys must not follow an unread change to the verified screen.
+    // A changed screen invalidates the decision. Never drain it and press Enter.
+    // Ok(false) asks the caller to verify a new frame within its original deadline.
+    pub fn entry_key(&mut self, key: &[u8], cancel: &AtomicBool) -> io::Result<bool> {
+        let events = self.poll(libc::POLLIN | libc::POLLOUT, Instant::now() + TICK, cancel)?;
+        if events & (libc::POLLHUP | libc::POLLERR) != 0 {
+            return Err(io::Error::other("Native CLI closed before entry"));
+        }
+        if events != libc::POLLOUT {
+            return Ok(false);
+        }
+        Self::check(cancel)?;
+        // SAFETY: same owned nonblocking descriptor as write(). Only a complete
+        // short key sequence is accepted, with no partial-write continuation.
+        let n = unsafe { libc::write(self.fd, key.as_ptr().cast(), key.len()) };
+        if n != key.len() as isize {
+            return Err(io::Error::other("Incomplete native entry"));
+        }
+        Ok(true)
     }
 
     pub fn write(&mut self, mut data: &[u8], cancel: &AtomicBool) -> io::Result<()> {

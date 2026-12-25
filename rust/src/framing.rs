@@ -333,6 +333,9 @@ impl Default for Capture {
     }
 }
 impl Capture {
+    pub(crate) fn observed_count(&self) -> usize {
+        self.evidence.parts.len()
+    }
     pub fn done(&self) -> bool {
         self.done
     }
