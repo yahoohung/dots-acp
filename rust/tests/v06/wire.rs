@@ -55,7 +55,7 @@ fn direct_work_is_native_only_on_each_turn_and_never_resubmitted_on_load() {
         let (body, _) = item["full_text"]
             .as_str()
             .unwrap()
-            .rsplit_once("\n\n[T3 reply framing:")
+            .rsplit_once("\n\n[DOTS reply framing:")
             .unwrap();
         assert_eq!(body, text);
     }
@@ -426,8 +426,8 @@ fn tc_inp_04_v1_resumed_input_starts_without_reply_separator() {
     let first = fx.captured_prompts().remove(0);
     let group = first["chunk"]["group"].as_str().unwrap();
     fx.set_plan(json!({"turns":[
-        {"mode":"transcript_readback","rows":[first["head"],format!("T3-SESSION {sid}"),
-          "T3-PART 1 FINAL",format!("T3-ACK {group} 1/2"),first["tail"]]},
+        {"mode":"transcript_readback","rows":[first["head"],format!("DOTS-SESSION {sid}"),
+          "DOTS-PART 1 FINAL",format!("DOTS-ACK {group} 1/2"),first["tail"]]},
         {"parts":[{"part_index":1,"final":true,"body":"first answer"}]}
     ]}));
     let resumed = prompt1(&mut c, &sid, 4, "dots continue");
@@ -498,8 +498,8 @@ fn late_suffix(fx: &MultiSessionFixture, sid: &str) -> Value {
     let prior = fx.captured_prompts().remove(0);
     assert!(prior["reply_node"].is_string());
     fx.set_plan(json!({"turns":[
-        {"mode":"transcript_readback","rows":[prior["head"],format!("T3-SESSION {sid}"),
-         "T3-PART 2 FINAL","suffix",prior["tail"]]},
+        {"mode":"transcript_readback","rows":[prior["head"],format!("DOTS-SESSION {sid}"),
+         "DOTS-PART 2 FINAL","suffix",prior["tail"]]},
         {"parts":[{"part_index":1,"final":true,"body":"followup"}]}
     ]}));
     prior["reply_node"].clone()

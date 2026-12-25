@@ -46,12 +46,12 @@ if mode == 'lost_auto' and os.path.exists('entered'):
 if mode == 'recover_previous':
     head, tail, sid = open('original').read().split()
     mark('read_only_recover')
-    show('\r\n'.join([head, 'T3-SESSION ' + sid, 'T3-PART 1 FINAL', 'found-first', tail, '? for shortcuts · ' + foot]))
+    show('\r\n'.join([head, 'DOTS-SESSION ' + sid, 'DOTS-PART 1 FINAL', 'found-first', tail, '? for shortcuts · ' + foot]))
     time.sleep(1.2)
     raise SystemExit
 if mode == 'recover_size':
     head, tail, sid, sz = open('meta').read().split()
-    show('\r\n'.join([head, 'T3-SESSION ' + sid, 'T3-PART 2 FINAL', 'b' * int(sz), tail, '? for shortcuts · ' + foot]))
+    show('\r\n'.join([head, 'DOTS-SESSION ' + sid, 'DOTS-PART 2 FINAL', 'b' * int(sz), tail, '? for shortcuts · ' + foot]))
     time.sleep(1.7)
     raise SystemExit
 
@@ -66,7 +66,7 @@ if mode in ('folded', 'multiline'):
     draft = paste()
 head = re.search('\\n(R[0-9a-f]{8})\\n', draft)[1]
 tail = re.search('\\n(END[0-9a-f]{6})\\n', draft)[1]
-sid = re.search('\\nT3-SESSION ([0-9a-f]{32})\\n', draft)[1]
+sid = re.search('\\nDOTS-SESSION ([0-9a-f]{32})\\n', draft)[1]
 if mode == 'missing_body':
     draft = draft.replace('sample owner', '')
 if mode == 'wrong_scope':
@@ -161,6 +161,6 @@ if mode == 'wrong_reply':
     sid = 'b' * 32
 
 def frame(text):
-    return '\r\n'.join([head, 'T3-SESSION ' + sid, 'T3-PART 1 FINAL', text, tail])
+    return '\r\n'.join([head, 'DOTS-SESSION ' + sid, 'DOTS-PART 1 FINAL', text, tail])
 show(frame('ok') + ('\r\n' + frame('ok' if mode == 'duplicate' else 'different') if mode in ('duplicate', 'conflict') else '') + '\r\n' + foot)
 time.sleep(4)

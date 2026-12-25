@@ -8,7 +8,7 @@
 //!   brakes, conflicts, v1/v2 cancellation metadata, `dots recover` & state guards.
 //! - Suite C (`tc_inp_01`..`tc_inp_07`): Dynamic PTY write/draft-confirm budget, `prepare_body`
 //!   graceful truncation + attachment disclosure, Markdown chunked staged input with correlated
-//!   `T3-ACK` & anti-self-ACK + `.busy` lock, disconnect/resume (ACK present vs missing),
+//!   `DOTS-ACK` & anti-self-ACK + `.busy` lock, disconnect/resume (ACK present vs missing),
 //!   premature-answer abort, config bounds, and mid-chunk `verify_current`/cancel/UTF-8 safety.
 //! - Suite D (`tc_sec_01`..`tc_sec_02`): Owner-private permissions, sanitized diagnostics/errors
 //!   for both `reply_checkpoints` and `input_chunks`, and strict cross-session isolation.
@@ -186,7 +186,7 @@ def recv_until(end, timeout_s=8.0):
     return buf
 
 def is_frame_packet(text):
-    return re.search(r"\[T3 reply framing:[^\n]+\nR[0-9a-f]{8}\n", text) is not None
+    return re.search(r"\[DOTS reply framing:[^\n]+\nR[0-9a-f]{8}\n", text) is not None
 
 plan_path = os.path.join(os.getcwd(), "pty_plan.json")
 plan = json.load(open(plan_path)) if os.path.exists(plan_path) else {"turns": []}
@@ -256,13 +256,13 @@ def render_part_lines(part, head, tail, sid, record):
     p_sid = part.get("session", sid)
     lines = [p_head]
     if p_sid is not None:
-        lines.append(f"T3-SESSION {p_sid}")
+        lines.append(f"DOTS-SESSION {p_sid}")
     for hdr in part.get("extra_headers", []):
         hdr = hdr.replace("{node}", record["node"] or "").replace("{parent}", record["parent"] or "")
         lines.append(hdr.replace("{reply_node}", record["reply_node"] or ""))
     if part.get("part_index") is not None:
         st = "FINAL" if part.get("final", False) else "MORE"
-        lines.append(f"T3-PART {part['part_index']} {st}")
+        lines.append(f"DOTS-PART {part['part_index']} {st}")
     body = part.get("body", "")
     body = body.replace("{head}", p_head).replace("{node}", record["node"] or "")
     lines.extend(body.split("\n"))
@@ -340,23 +340,23 @@ for sub_idx in range(submits_limit):
             show("\r\n".join(old)+"\r\n────────\r\n› "+evidence.replace("\r\n","\r\n  ")+"\r\n────────\r\n"+footer)
         if step_cfg.get("late_final"):
             old = json.load(open("last_more.json"))
-            late = old[:2] + ["T3-PART 2 FINAL","late answer",old[-1]]
+            late = old[:2] + ["DOTS-PART 2 FINAL","late answer",old[-1]]
             show("\r\n".join(late)+"\r\n"+image_labels+evidence+"\r\n"+footer)
         assert recv_until(b"\r", 6.0) == b"\r"
     except Exception:
         sys.exit(1)
 
     full_text = "".join(packets)
-    wire = frame_text[frame_text.rfind("[T3 "):] if "[T3 " in frame_text else frame_text
+    wire = frame_text[frame_text.rfind("[DOTS "):] if "[DOTS " in frame_text else frame_text
     head_m = re.search(r"(?:^|\n)(R[0-9a-f]{8})\n", wire)
     tail_m = re.search(r"(?:^|\n)(END[0-9a-f]{6})(?:\n|\]|$)", wire)
-    sid_m = re.search(r"(?:^|\n)T3-SESSION ([0-9a-f]{32})(?:\n|$)", wire)
-    node_m = re.search(r"(?:^|\n)T3-NODE (N[0-9a-f]{8})(?:\n|$)", wire)
-    reply_m = re.search(r"(?:^|\n)T3-REPLY-NODE (N[0-9a-f]{8})(?:\n|$)", wire)
-    parent_m = re.search(r"(?:^|\n)T3-PARENT (ROOT|N[0-9a-f]{8})(?:\n|$)", wire)
-    steer_m = re.search(r"T3-STEER (R[0-9a-f]{8})", wire)
-    cont_m = re.search(r"T3-RESUME-PART (\d+)", wire)
-    chunk_m = re.search(r"T3-INPUT-CHUNK ([A-Za-z0-9_-]+) (\d+)/(\d+)", wire)
+    sid_m = re.search(r"(?:^|\n)DOTS-SESSION ([0-9a-f]{32})(?:\n|$)", wire)
+    node_m = re.search(r"(?:^|\n)DOTS-NODE (N[0-9a-f]{8})(?:\n|$)", wire)
+    reply_m = re.search(r"(?:^|\n)DOTS-REPLY-NODE (N[0-9a-f]{8})(?:\n|$)", wire)
+    parent_m = re.search(r"(?:^|\n)DOTS-PARENT (ROOT|N[0-9a-f]{8})(?:\n|$)", wire)
+    steer_m = re.search(r"DOTS-STEER (R[0-9a-f]{8})", wire)
+    cont_m = re.search(r"DOTS-RESUME-PART (\d+)", wire)
+    chunk_m = re.search(r"DOTS-INPUT-CHUNK ([A-Za-z0-9_-]+) (\d+)/(\d+)", wire)
 
     record = {
         "attempt": attempt,
@@ -404,15 +404,15 @@ for sub_idx in range(submits_limit):
             sys.exit(0)
         lines = [step_cfg.get("ack_head",head)]
         if sid:
-            lines.append("T3-SESSION " + step_cfg.get("ack_session",sid))
+            lines.append("DOTS-SESSION " + step_cfg.get("ack_session",sid))
         if step_cfg.get("echo_only"):
             show("\r\n".join(screen_lines) + "\r\n" + empty_editor)
             if select.select([0],[],[],0.6)[0] and os.read(0,1024):
                 open("advanced_without_ack","w").close()
             sys.exit(0)
-        ack = f"T3-ACK {c['group']} {c['index']}/{c['total']}"
+        ack = f"DOTS-ACK {c['group']} {c['index']}/{c['total']}"
         ack = step_cfg.get("ack_override",ack).replace("{group}",c["group"])
-        lines.extend(["T3-PART 1 FINAL", ack, step_cfg.get("ack_tail",tail)])
+        lines.extend(["DOTS-PART 1 FINAL", ack, step_cfg.get("ack_tail",tail)])
         screen_lines.extend(lines)
         # Render bounded empty editor so readiness::empty_ready succeeds for the next chunk!
         show("\r\n".join(screen_lines) + "\r\n" + empty_editor)
@@ -426,7 +426,7 @@ for sub_idx in range(submits_limit):
     parts_list = cfg.get("final_parts", step_cfg.get("parts", [])) if auto_chunk_ack else step_cfg.get("parts", [])
     if step_cfg.get("context_peer"):
         facts = json.load(open("facts.json")) if os.path.exists("facts.json") else {}
-        prompt = full_text.split("[T3 reply framing:")[0].strip()
+        prompt = full_text.split("[DOTS reply framing:")[0].strip()
         answer = prompt[4:] if prompt.startswith("set ") else facts.get((sid or "") + ":" + (record["parent"] or ""), "context missing")
         if record["reply_node"]:
             facts[sid + ":" + record["reply_node"]] = answer
@@ -729,7 +729,7 @@ impl MultiSessionFixture {
                 .unwrap()
                 .as_str()
                 .unwrap();
-            let (_, frame) = packet.rsplit_once("\n\n[T3 reply framing:").unwrap();
+            let (_, frame) = packet.rsplit_once("\n\n[DOTS reply framing:").unwrap();
             assert_eq!(
                 frame
                     .lines()

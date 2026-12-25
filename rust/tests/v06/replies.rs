@@ -94,7 +94,7 @@ fn tc_cont_01_invalid_values_rejected() {
     }
 }
 
-/// TC-CONT-02: Streaming long reply >64 KB succeeds under default 256 KB budget & `T3-PART` bound.
+/// TC-CONT-02: Streaming long reply >64 KB succeeds under default 256 KB budget & `DOTS-PART` bound.
 #[test]
 fn tc_cont_02_streaming_long_reply_above_64kb_and_part_bound() {
     if isolated_case() {
@@ -149,16 +149,16 @@ fn tc_cont_02_streaming_long_reply_above_64kb_and_part_bound() {
     );
     assert_eq!(status, "completed");
 
-    // Verify T3-PART 999 accepted and 1000 rejected (3-digit bound).
+    // Verify DOTS-PART 999 accepted and 1000 rejected (3-digit bound).
     let c = Correlation::new("R12345678", "END123456").unwrap();
-    let p999 = format!("R12345678\nT3-SESSION {SESSION_A}\nT3-PART 999 FINAL\nok\nEND123456");
-    let p1000 = format!("R12345678\nT3-SESSION {SESSION_A}\nT3-PART 1000 FINAL\nno\nEND123456");
+    let p999 = format!("R12345678\nDOTS-SESSION {SESSION_A}\nDOTS-PART 999 FINAL\nok\nEND123456");
+    let p1000 = format!("R12345678\nDOTS-SESSION {SESSION_A}\nDOTS-PART 1000 FINAL\nno\nEND123456");
     assert_eq!(framing::parts(p999.lines(), &c, Some(SESSION_A)).len(), 1);
     assert!(framing::parts(p1000.lines(), &c, Some(SESSION_A)).is_empty());
 }
 
 /// TC-CONT-03: Controlled auto-continuation on `MORE` pause, `tail_anchor` sanitization,
-/// `T3-NEXT` extraction on continued `FINAL`, `reply_parts` contiguity under `root_run_id`,
+/// `DOTS-NEXT` extraction on continued `FINAL`, `reply_parts` contiguity under `root_run_id`,
 /// and Dot part-1 reset tolerance.
 #[test]
 fn tc_cont_03_auto_continue_tail_sanitization_suggestion_and_part1_reset() {
@@ -170,10 +170,10 @@ fn tc_cont_03_auto_continue_tail_sanitization_suggestion_and_part1_reset() {
         ("DOTS_ACP_AUTO_CONTINUE_MAX_ROUNDS", Some("3")),
     ]);
 
-    // Subcase A: Continuation emits T3-PART 2 FINAL with T3-NEXT-<new_head> and tricky tail_anchor.
+    // Subcase A: Continuation emits DOTS-PART 2 FINAL with DOTS-NEXT-<new_head> and tricky tail_anchor.
     let fx = MultiSessionFixture::new();
     let tricky_tail =
-        "Alpha 廣東話 🚀\n\"quoted\" ] R12345678 END123456 T3-PART 9 FINAL end-tail-123";
+        "Alpha 廣東話 🚀\n\"quoted\" ] R12345678 END123456 DOTS-PART 9 FINAL end-tail-123";
     fx.set_plan(json!({
         "turns": [
             {
@@ -185,7 +185,7 @@ fn tc_cont_03_auto_continue_tail_sanitization_suggestion_and_part1_reset() {
             {"mode": "transcript_readback", "last_more": true},
             {
                 "mode": "reply",
-                "parts": [{"part_index": 2, "final": true, "body": "Beta continued\n\nT3-NEXT-{head}: 下一步建議"}]
+                "parts": [{"part_index": 2, "final": true, "body": "Beta continued\n\nDOTS-NEXT-{head}: 下一步建議"}]
             }
         ]
     }));
@@ -198,22 +198,22 @@ fn tc_cont_03_auto_continue_tail_sanitization_suggestion_and_part1_reset() {
     assert_eq!(emitted[1].body, "Beta continued");
 
     let captured = fx.captured_prompts();
-    assert_eq!(captured.len(), 2, "expected initial + T3-CONTINUE submit");
+    assert_eq!(captured.len(), 2, "expected initial + DOTS-CONTINUE submit");
     assert_ne!(
         captured[0]["head"], captured[1]["head"],
         "continuation round must allocate fresh correlation head"
     );
     let cont_text = captured[1]["full_text"].as_str().unwrap();
-    assert!(cont_text.contains("T3-CONTINUE"), "{cont_text}");
+    assert!(cont_text.contains("DOTS-CONTINUE"), "{cont_text}");
     assert_eq!(captured[1]["parent"], captured[0]["reply_node"]);
     assert_eq!(captured[1]["reply_node"], captured[0]["reply_node"]);
     assert_eq!(captured[1]["resume_part"], json!(2));
     assert!(
         captured[1]["parent"].as_str().is_some_and(is_valid_node_id),
-        "T3-CONTINUE must reference paused parent node id"
+        "DOTS-CONTINUE must reference paused parent node id"
     );
     assert!(
-        !cont_text.contains("T3-PART 9 FINAL"),
+        !cont_text.contains("DOTS-PART 9 FINAL"),
         "tail_anchor must sanitize embedded framing tokens: {cont_text}"
     );
     assert!(framing::paste_packet(cont_text).is_ok());
@@ -252,7 +252,7 @@ fn tc_cont_03_reset_numbering() {
         ("DOTS_ACP_AUTO_CONTINUE_MAX_ROUNDS", Some("3")),
     ]);
 
-    // Subcase B: Dot resets to T3-PART 1 FINAL under fresh continuation correlation -> remapped to part 2.
+    // Subcase B: Dot resets to DOTS-PART 1 FINAL under fresh continuation correlation -> remapped to part 2.
     let fx_b = MultiSessionFixture::new();
     fx_b.set_plan(json!({
         "turns": [
@@ -272,7 +272,7 @@ fn tc_cont_03_reset_numbering() {
     let (res_b, emitted_b, _) = fx_b.run_standalone(SESSION_A, "long reset test", true, false);
     assert!(
         res_b.is_ok(),
-        "continuation emitting T3-PART 1 FINAL under new correlation must remap to part 2: {res_b:?}"
+        "continuation emitting DOTS-PART 1 FINAL under new correlation must remap to part 2: {res_b:?}"
     );
     assert_eq!(emitted_b.len(), 2);
     assert_eq!(emitted_b[1].body, "Part two reset-to-1 body");
@@ -327,7 +327,7 @@ fn tc_cont_04_zero_parts_never_auto_continues_or_resends() {
         assert_eq!(
             fx.captured_prompts().len(),
             1,
-            "0 observed parts MUST NEVER trigger T3-CONTINUE or resend (disconnect={disconnect})"
+            "0 observed parts MUST NEVER trigger DOTS-CONTINUE or resend (disconnect={disconnect})"
         );
         assert!(fx.standalone_engine().unresolved_delivery(SESSION_A));
         if fx.store.state.journal().exists() {
@@ -389,13 +389,13 @@ fn tc_cont_05_read_only_before_continue_avoids_duplicate_generation() {
             "mode": "transcript_readback",
             "rows": [
                 head0,
-                format!("T3-SESSION {SESSION_A}"),
-                "T3-PART 1 MORE",
+                format!("DOTS-SESSION {SESSION_A}"),
+                "DOTS-PART 1 MORE",
                 "Saved Part 1",
                 tail0,
                 head0,
-                format!("T3-SESSION {SESSION_A}"),
-                "T3-PART 2 FINAL",
+                format!("DOTS-SESSION {SESSION_A}"),
+                "DOTS-PART 2 FINAL",
                 "Already Finished Part 2",
                 tail0
             ]
@@ -476,13 +476,13 @@ fn tc_cont_05_late_final_second_correlation() {
             "mode": "transcript_readback",
             "rows": [
                 head1,
-                format!("T3-SESSION {SESSION_A}"),
-                "T3-PART 2 MORE",
+                format!("DOTS-SESSION {SESSION_A}"),
+                "DOTS-PART 2 MORE",
                 "Round 1 Part 2",
                 tail1,
                 head1,
-                format!("T3-SESSION {SESSION_A}"),
-                "T3-PART 3 FINAL",
+                format!("DOTS-SESSION {SESSION_A}"),
+                "DOTS-PART 3 FINAL",
                 "Round 1 Already Final Part 3",
                 tail1
             ]
@@ -628,7 +628,7 @@ fn tc_cont_06_manual_dots_continue_restart_t3_auth_and_mcp_exemption() {
     assert!(cap_a[0]["full_text"]
         .as_str()
         .unwrap()
-        .contains("T3-CONTINUE"));
+        .contains("DOTS-CONTINUE"));
     assert_eq!(cap_a[0]["resume_part"], json!(2));
     assert!(cap_a[0]["parent"].as_str().is_some_and(is_valid_node_id));
 
@@ -1012,7 +1012,7 @@ fn tc_cont_09_local_cancel_during_more_pause_prevents_continuation() {
     assert_eq!(
         fx.captured_prompts().len(),
         1,
-        "local cancel during MORE pause must prevent T3-CONTINUE submit"
+        "local cancel during MORE pause must prevent DOTS-CONTINUE submit"
     );
     let db = fx.open_journal_ro();
     assert!(table_exists(&db, "reply_checkpoints"));
@@ -1180,8 +1180,8 @@ fn tc_cont_10_dots_recover_on_paused_more_and_above_64kb() {
             "mode": "transcript_readback",
             "rows": [
                 head,
-                format!("T3-SESSION {SESSION_A}"),
-                "T3-PART 3 FINAL",
+                format!("DOTS-SESSION {SESSION_A}"),
+                "DOTS-PART 3 FINAL",
                 "Part 3 Late Final",
                 tail
             ]

@@ -11,9 +11,11 @@
 
 This applies to work your dot handles itself. If it starts a separate ChatGPT or Codex task, [that task still counts](#usage-limits).
 
-We built `dots-acp` to bring your dot into your editor. This local bridge lets you ask for a new function, a bug fix, or a code review right from T3 Code or another ACP client on macOS. Use your existing ChatGPT account. No OpenAI API key required.
+**Bring your ChatGPT dot into your favorite code editor.**
 
-[Version 0.6.0](rust/README.md#long-messages-and-conversation-links-in-060) automatically asks your dot to do the work itself, including local file edits.
+Dots ACP connects editors and coding tools that support the [Agent Client Protocol](https://agentclientprotocol.com/) to ChatGPT Dots on macOS. Ask your dot to write a function, fix a bug, or review your changes without leaving your editor.
+
+The bridge runs locally and uses your existing ChatGPT account. It asks your dot to handle each request itself, including local file edits. No OpenAI API key or Rust installation required.
 
 <p align="center">
   <a href="https://github.com/yahoohung/dots-acp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yahoohung/dots-acp"></a>
@@ -23,7 +25,7 @@ We built `dots-acp` to bring your dot into your editor. This local bridge lets y
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
-**[Install v0.6.0](#install)** · [Connect your client](#connect-a-client) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Run the tests](#acceptance-test-suite)
+**[Install v0.6.1](#install)** · [Connect your client](#connect-a-client) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Run the tests](#acceptance-test-suite)
 
 ## Before you start
 
@@ -33,25 +35,25 @@ The prebuilt adapter requires no Rust installation.
 
 `dots-acp` is an independent [Agent Client Protocol](https://agentclientprotocol.com/) adapter, unaffiliated with OpenAI. It runs on your Mac and sends your messages to ChatGPT through the native CLI. [What stays on your Mac?](#sessions-and-privacy)
 
-**Working with long logs?** [Split long inputs and continue partial replies](#long-messages-and-conversation-links) in v0.6.0.
+**Working with long logs?** [Split long inputs and continue partial replies](#long-messages-and-conversation-links).
 
 ## Install
 
-Run this in Terminal to install or upgrade to [v0.6.0](https://github.com/yahoohung/dots-acp/releases/tag/v0.6.0). The [installer](https://github.com/yahoohung/dots-acp/blob/v0.6.0/install.sh) selects the Apple silicon or Intel build and checks its SHA-256 checksum and code signature. Both builds are signed with a Developer ID certificate and notarized by Apple.
+Run this in Terminal to install or upgrade to [v0.6.1](https://github.com/yahoohung/dots-acp/releases/tag/v0.6.1). The [installer](https://github.com/yahoohung/dots-acp/blob/v0.6.1/install.sh) selects the Apple silicon or Intel build and checks its SHA-256 checksum and code signature. Both builds are signed with a Developer ID certificate and notarized by Apple.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.6.0/install.sh -o install-dots-acp.sh &&
+curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.6.1/install.sh -o install-dots-acp.sh &&
   sh install-dots-acp.sh
 ```
 
-**Copy the full path** after `Installed`. You’ll use it in your client. The last line should read `0.6.0`. If you’re upgrading, restart the **Dots** (`dots-acp`) server in your client.
+**Copy the full path** after `Installed`. You’ll use it in your client. The last line should read `0.6.1`. If you’re upgrading, restart the **Dots** (`dots-acp`) server in your client.
 
 <details>
 <summary>Manual downloads and Intel compatibility</summary>
 
 ### Manual downloads
 
-[Apple silicon](https://github.com/yahoohung/dots-acp/releases/download/v0.6.0/dots-acp-0.6.0-darwin-aarch64.tar.gz) · [Intel](https://github.com/yahoohung/dots-acp/releases/download/v0.6.0/dots-acp-0.6.0-darwin-x86_64.tar.gz) · [SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.6.0/SHA256SUMS)
+[Apple silicon](https://github.com/yahoohung/dots-acp/releases/download/v0.6.1/dots-acp-0.6.1-darwin-aarch64.tar.gz) · [Intel](https://github.com/yahoohung/dots-acp/releases/download/v0.6.1/dots-acp-0.6.1-darwin-x86_64.tar.gz) · [SHA-256 checksums](https://github.com/yahoohung/dots-acp/releases/download/v0.6.1/SHA256SUMS)
 
 Verify the archive against the checksums, extract `dots-acp`, and move it to `~/.local/bin` to use the commands below. The prebuilt adapter requires no Node.js, Python, or Homebrew.
 
@@ -60,6 +62,8 @@ The Intel build was tested under Rosetta on Apple silicon. It still needs a comp
 </details>
 
 ## Connect a client
+
+Use an editor or coding tool that lets you add a custom ACP server over stdio. The default setup requires no client-specific flags. If you already use a special integration, see [client options and upgrade notes](CLIENTS.md).
 
 ### 1. Check your sign-in
 
@@ -128,13 +132,13 @@ Canceling stops updates in your client. Dots may still finish the work, so repea
 
 ## Long messages and conversation links
 
-Version 0.6.0 adds three ways to keep your place when working with long logs or switching between conversations.
+Here are three ways to keep your place when working with long logs or switching between conversations.
 
 - **Send a long log.** With input splitting enabled, the adapter waits for confirmation of each intermediate piece before sending the next.
 - **Continue a partial reply.** Try `dots recover` first. If the reply is paused, send `dots continue` in the same conversation. You can also set a limit on automatic continuations.
 - **Follow a conversation.** A client can use `nodeId` and `parentNodeId` to match a reply to its prompt, even when you switch between chats.
 
-Input splitting and automatic continuation are off by default. Both can send extra requests to Dots. To try the settings used in the acceptance tests, set `DOTS_ACP_INPUT_CHUNK_CHARS=22400` and `DOTS_ACP_AUTO_CONTINUE_MAX_ROUNDS=2` in your client’s server environment, then restart the server. See [settings and recovery commands](rust/README.md#long-messages-and-conversation-links-in-060). These features work with ACP v1. You don’t need to enable ACP v2.
+Input splitting and automatic continuation are off by default. Both can send extra requests to Dots. To try the settings used in the acceptance tests, set `DOTS_ACP_INPUT_CHUNK_CHARS=22400` and `DOTS_ACP_AUTO_CONTINUE_MAX_ROUNDS=2` in your client’s server environment, then restart the server. See [settings and recovery commands](rust/README.md#long-messages-and-conversation-links). These features work with ACP v1. You don’t need to enable ACP v2.
 
 ## Usage limits
 
@@ -144,7 +148,7 @@ Work your dot handles directly currently leaves the shared allowance unchanged. 
 
 > In `notes.txt`, change the meeting time to 3 pm. Leave everything else as it is.
 
-In **v0.6.0**, the adapter asks your dot to handle the work itself. If that would require a separate ChatGPT or Codex task, it asks your dot to stop and explain why. The adapter adds this instruction to every request, including input fragments and continuations. You don’t have to type it.
+The adapter asks your dot to handle the work itself. If that would require a separate ChatGPT or Codex task, it asks your dot to stop and explain why. The adapter adds this instruction to every request, including input fragments and continuations. You don’t have to type it.
 
 The instruction gives your dot no additional file access. The adapter can’t enforce how your dot makes the edit, and the changed file alone can’t tell you whether the task counted toward your allowance.
 
@@ -152,29 +156,41 @@ Check **Settings → Usage** in ChatGPT for your shared allowance and reset time
 
 ## Supported features
 
-| v0.6.0 | What you can do |
+| v0.6.1 | What you can do |
 | --- | --- |
-| Clients | Use T3 Code or another ACP v1 client over stdio on macOS. Windows and Linux builds are unavailable. |
+| Clients | Use an ACP v1 client that can launch a local server over stdio on macOS. Windows and Linux builds are unavailable. |
 | Messages | Send text, Markdown, code blocks, resource links, or embedded text context. |
 | Images | Attach up to four local PNG or JPEG files with a text prompt. Each image can be up to 10 MiB, with a 20 MiB total. |
 | Conversations | Create, load, resume, and close sessions. Loading replays saved events. Resuming restores the current state without replay. |
-| Tools | Connect trusted local [MCP](https://modelcontextprotocol.io/) servers over stdio. Each call requires client approval. HTTP and SSE are unsupported. The adapter’s MCP integration is disabled in `--t3-compat` mode. |
+| Tools | Connect trusted local [MCP](https://modelcontextprotocol.io/) servers over stdio. Each call requires client approval. HTTP and SSE are unsupported. Some [client integrations](CLIENTS.md) manage their own tools. |
 | Sign-in | Use your native CLI login or a separate profile. Third-party tools may require their own credentials or software. |
 
-With an isolated test backend, v0.6.0 passed all 41 mandatory [ACP v1 conformance checks](https://agentclientprotocol.com/libraries/testing). The [compatibility report](ACP-COMPATIBILITY.md) lists the tested revisions, conditional skips, and separate native CLI and T3 Code checks.
+With an isolated test backend, v0.6.1 passed all 41 mandatory [ACP v1 conformance checks](https://agentclientprotocol.com/libraries/testing). The [compatibility report](ACP-COMPATIBILITY.md) lists the tested revisions, conditional skips, and the checks run with the native CLI.
 
 <details>
 <summary>How the adapter matches replies to conversations</summary>
 
-![The adapter adds request markers before sending a message to Dots and removes them before displaying the reply.](assets/dots-framing.png)
+```mermaid
+sequenceDiagram
+    participant E as Your ACP client
+    participant A as Dots ACP
+    participant D as Native Dot CLI
+    E->>A: Send a prompt in the current session
+    A->>D: Add request, session and parent IDs
+    D-->>A: Return one or more reply parts
+    A->>A: Verify IDs and part order
+    A-->>E: Deliver the reply without control markers
+    E->>A: Reopen the conversation
+    A-->>E: Replay saved messages locally
+```
 
-The adapter checks the request and session identifiers on incoming replies. It uses a final marker to tell when a reply is complete. These markers stay out of the text you see in your client.
+The adapter checks each reply against the original request and conversation. It removes the control markers before showing the reply. Reopening a saved conversation sends no new prompt to your dot.
 
 </details>
 
 ## ACP v2 preview
 
-Version 0.6.0 uses ACP v1 by default. If your client supports ACP v2, you can also list, rename, archive, and delete sessions. Add one protocol flag to your client’s arguments to choose how it connects.
+Version 0.6.1 uses ACP v1 by default. If your client supports ACP v2, you can also list, rename, archive, and delete sessions. Add one protocol flag to your client’s arguments to choose how it connects.
 
 | Flag | Behavior |
 | --- | --- |
@@ -182,7 +198,7 @@ Version 0.6.0 uses ACP v1 by default. If your client supports ACP v2, you can al
 | `--experimental-acp-v2` | Auto-negotiates ACP v1 (`protocolVersion: 1`) or ACP v2 (`protocolVersion >= 2`) per connection. |
 | `--acp-v2` | Pins the server to experimental ACP v2 only (rejects v1 with `-32022`). |
 
-Protocol flags are mutually exclusive. `--t3-compat` remains pinned to ACP v1 and cannot be combined with `--experimental-acp-v2` or `--acp-v2`. See the [ACP v2 preview notes](research/acp-v2/README.md) for details.
+Protocol flags are mutually exclusive. See the [ACP v2 preview notes](research/acp-v2/README.md) for details.
 
 ## Troubleshooting
 
@@ -214,7 +230,7 @@ Use the same profile in Terminal and in your client. For a separate login, add `
 
 ## Sessions and privacy
 
-**Keep your state directory private.** `dots-acp` stores history and delivery records in `~/.local/state/t3-dots-acp` by default. They can include prompts, images, replies, and tool results. Closing a session keeps its history. To change the directory, use the same absolute path with `--state-dir` in Terminal and in your client.
+**Keep your state directory private.** New installations store history and delivery records in `~/.local/state/dots-acp`. Upgrades can [reuse an existing state directory](CLIENTS.md#upgrading-from-060-or-earlier) without moving your files. Your history can include prompts, images, replies, and tool results. Closing a session keeps its history. To change the directory, use the same absolute path with `--state-dir` in Terminal and in your client.
 
 Each session has its own local history. Your dot may still share memory across sessions. A separate login profile isolates credentials only. Starting an MCP server runs code on your Mac. Only configure servers you trust.
 

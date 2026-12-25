@@ -1,11 +1,10 @@
-# ACP v2 opt-in dual-protocol support (v0.6.0)
+# ACP v2 opt-in dual-protocol support (v0.6.1)
 
 The standalone macOS executable defaults to **stable ACP v1** over stdio.
 Passing **`--experimental-acp-v2`** enables automatic **ACP v1**
 (`protocolVersion == 1`) and **ACP v2** (`protocolVersion >= 2`) negotiation.
 Optional `--acp-v1` and `--acp-v2` flags pin a single protocol version.
-`--t3-compat` remains pinned to ACP v1 for existing T3 Code integrations and
-cannot be combined with `--experimental-acp-v2` or `--acp-v2`.
+Check the [optional client integrations](../../CLIENTS.md) for v1-only settings.
 
 ## Protocol and execution
 
@@ -99,7 +98,7 @@ acp-tck --protocol-version 2 --timeout 15 \
   --cancel-prompt 'TCK synthetic slow cancellation marker' -- "$fixture" --experimental-acp-v2
 ```
 
-The `0.6.0` fixture achieved (default command for v1; `--experimental-acp-v2`
+The `0.6.1` fixture achieved (default command for v1; `--experimental-acp-v2`
 for dual-protocol v2):
 
 - **ACP v1**: 41/41 mandatory PASS, 8 capability PASS (`embeddedContext` +
@@ -114,7 +113,7 @@ for dual-protocol v2):
   `ACP-MCP-203`, cross-restart idempotency `ACP-PROMPT-218`),
   **39 advisory PASS** (including `ACP-MCP-201`/`204`/`205` and
   `ACP-SESSION-006`), 5 informational PASS, **0 failures** (`conformant: true`).
-- **LLVM source-based coverage**: ACP v1 = **95.31%** (>= 95%), ACP v2 =
+- **LLVM source-based coverage**: ACP v1 = **95.21%** (>= 95%), ACP v2 =
   **95.39%** (>= 95%).
 
 The TCK runs against an isolated fixture. The signed macOS binaries were checked separately for protocol negotiation. These checks do not establish live ACP v2 execution against the native service.

@@ -213,7 +213,7 @@ impl Store {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .map_err(err)?;
-        const PREFIX: &str = "[T3 earlier owner messages, context only; do not replay: ";
+        const PREFIX: &str = "[Earlier owner messages, context only; do not replay: ";
         const OMIT: &str =
             "[...earlier same-run context truncated (prior attachments omitted)...]\n";
         let mut context = std::collections::VecDeque::<String>::new();

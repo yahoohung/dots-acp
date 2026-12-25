@@ -81,7 +81,7 @@ for i in range(image_count):
     image_labels+=f"[Image #{i+1}]\r\n"
     show(image_labels+"Dot · "+status+" · ⌃/ to switch · ⌃c to close")
 body=receive(b"\x1b[201~")
-assert b"fixture message" in body or b"T3 earlier owner messages" in body
+assert b"fixture message" in body or b"Earlier owner messages" in body
 frame=body[6:-6].decode()
 prefix=""
 if not re.search(r"\n(R[0-9a-f]{8})\n",frame):
@@ -90,9 +90,9 @@ if not re.search(r"\n(R[0-9a-f]{8})\n",frame):
     frame=receive(b"\x1b[201~")[6:-6].decode()
 head=re.search(r"\n(R[0-9a-f]{8})\n",frame)[1]
 tail=re.search(r"\n(END[0-9a-f]{6})\n",frame)[1]
-sid=re.search(r"\nT3-SESSION ([0-9a-f]{32})\n",frame)[1]
+sid=re.search(r"\nDOTS-SESSION ([0-9a-f]{32})\n",frame)[1]
 if status=="working":
-    assert "T3-STEER R11111111" in frame
+    assert "DOTS-STEER R11111111" in frame
 show("redraw")
 if os.path.exists("barrier.fixture"):
     open("draft-staged.fixture","w").close()
@@ -115,7 +115,7 @@ show(image_labels+evidence+"\r\nDot · "+status+" · ⌃/ to switch · ⌃c to c
 assert receive(b"\r")==b"\r"
 open("submitted.fixture","w").close()
 reply=("fixture reply" if not os.path.exists("long.fixture") else "\r\n".join("line %d"%i for i in range(250)))
-show("\r\n".join([head,"T3-SESSION "+sid,"T3-PART 1 FINAL",reply,tail]))
+show("\r\n".join([head,"DOTS-SESSION "+sid,"DOTS-PART 1 FINAL",reply,tail]))
 time.sleep(10)
 "#;
 fn receipt(root: &Path, head: &str, tail: &str) -> Receipt {
@@ -259,7 +259,7 @@ if not os.path.exists("readback-first.fixture"):
     # First native snapshot is unavailable; process closes without a prompt.
     time.sleep(0.5)
     raise SystemExit(0)
-show("\r\n".join(["R12345678","T3-SESSION "+"a"*32,"T3-PART 1 FINAL","fixture final","END123456"]))
+show("\r\n".join(["R12345678","DOTS-SESSION "+"a"*32,"DOTS-PART 1 FINAL","fixture final","END123456"]))
 time.sleep(10)
 "#;
 
@@ -751,7 +751,7 @@ def recv(end):
   x+=c
  return x
 show("model: fixture\r\ndirectory: .\r\n────────\r\n› Ask Codex to do anything\r\n────────\r\n? for shortcuts");assert recv(b"/dot")==b"/dot";show("model: fixture\r\ndirectory: .\r\n› /dot  open your Dot conversation\r\n────────\r\n› /dot\r\n────────");assert recv(b"\r")==b"\r"
-def frame(n,status,body):return "\r\n".join(["R12345678","T3-SESSION "+"a"*32,f"T3-PART {n} {status}",body,"END123456"])
+def frame(n,status,body):return "\r\n".join(["R12345678","DOTS-SESSION "+"a"*32,f"DOTS-PART {n} {status}",body,"END123456"])
 if not os.path.exists("first.fixture"):
  open("first.fixture","x").close();show(frame(1,"MORE","ORIGINAL"));time.sleep(.5);raise SystemExit(0)
 show(frame(1,"MORE","CONFLICTING")+"\r\n"+frame(2,"FINAL","FINAL"));time.sleep(10)
@@ -795,7 +795,7 @@ if not os.path.exists("first.fixture"):
  open("first.fixture","x").close();time.sleep(.3);raise SystemExit(0)
 show("Dot · idle · ⌃/ to switch · ⌃c to close")
 assert recv(b"\x14")==b"\x14"
-def frame(n,status,body):return "\r\n".join(["R12345678","T3-SESSION "+"a"*32,f"T3-PART {n} {status}",body,"END123456"])
+def frame(n,status,body):return "\r\n".join(["R12345678","DOTS-SESSION "+"a"*32,f"DOTS-PART {n} {status}",body,"END123456"])
 show("/ T R A N S C R I P T\r\n"+frame(3,"FINAL","THREE"))
 assert recv(b"\x15")==b"\x15"
 show("/ T R A N S C R I P T\r\n"+frame(2,"MORE","TWO")+"\r\n"+frame(3,"FINAL","THREE"))
@@ -849,12 +849,12 @@ show(("Error: HTTP 403 Forbidden\r\n" if mode=="stale_error_then_final" else "")
 draft=recv(b"\x1b[201~")[6:-6].decode()
 head=re.search(r"\n(R[0-9a-f]{8})\n",draft)[1]
 tail=re.search(r"\n(END[0-9a-f]{6})\n",draft)[1]
-sid=re.search(r"\nT3-SESSION ([0-9a-f]{32})\n",draft)[1]
+sid=re.search(r"\nDOTS-SESSION ([0-9a-f]{32})\n",draft)[1]
 # A populated native editor no longer advertises the empty-input shortcut.
 show(draft.replace("\n","\r\n")+"\r\nDot · idle · ⌃/ to switch · ⌃c to close")
 assert recv(b"\r")==b"\r"
 open("submitted.fixture","a").write("submit\n")
-def frame(n,status,body):return "\r\n".join([head,"T3-SESSION "+sid,f"T3-PART {n} {status}",body,tail])
+def frame(n,status,body):return "\r\n".join([head,"DOTS-SESSION "+sid,f"DOTS-PART {n} {status}",body,tail])
 if mode.startswith("post:"):
  show("■ "+mode[5:]+". Your message is back in the composer.\r\n"+ready("idle"))
 elif mode=="idle":
@@ -1023,13 +1023,13 @@ show(placeholder+"\r\nDot · idle · ⌃/ to switch · ⌃c to close")
 frame=recv(b"\x1b[201~")[6:-6].decode()
 head=re.search(r"\n(R[0-9a-f]{8})\n",frame)[1]
 tail=re.search(r"\n(END[0-9a-f]{6})\n",frame)[1]
-sid=re.search(r"\nT3-SESSION ([0-9a-f]{32})\n",frame)[1]
+sid=re.search(r"\nDOTS-SESSION ([0-9a-f]{32})\n",frame)[1]
 show(placeholder+"\r\n"+frame.replace("\n","\r\n")+"\r\nDot · idle · ⌃/ to switch · ⌃c to close")
 assert recv(b"\r")==b"\r"
 # Native CLI expands the submitted >1000-char user message into transcript.
 show(body.replace("\n","\r\n")+"\r\nDot · working · ⌃/ to switch · ⌃c to close")
 time.sleep(0.4)
-show(body.replace("\n","\r\n")+"\r\n"+"\r\n".join([head,"T3-SESSION "+sid,"T3-PART 1 FINAL","QUOTED-OK",tail]))
+show(body.replace("\n","\r\n")+"\r\n"+"\r\n".join([head,"DOTS-SESSION "+sid,"DOTS-PART 1 FINAL","QUOTED-OK",tail]))
 time.sleep(10)
 "#;
     fs::write(&cli, fixture).unwrap();
@@ -1127,7 +1127,7 @@ warning="• Wait for the coding thread to start, then use /dot."
 coding="model: fixture\r\ndirectory: .\r\n────────\r\n› Ask Codex to do anything\r\n────────\r\n? for shortcuts"
 picker="model: fixture\r\ndirectory: .\r\n› /dot  open your Dot conversation\r\n────────\r\n› /dot\r\n────────"
 def frame(text,part="1 FINAL"):
-    return "R12345678\r\nT3-SESSION "+"a"*32+"\r\nT3-PART "+part+"\r\n"+text+"\r\nEND123456"
+    return "R12345678\r\nDOTS-SESSION "+"a"*32+"\r\nDOTS-PART "+part+"\r\n"+text+"\r\nEND123456"
 show(coding)
 expect(b"/dot")
 show(picker)

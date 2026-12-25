@@ -129,7 +129,7 @@ fn tc_inp_02_prepare_body_graceful_truncation_over_64kb() {
 }
 
 /// TC-INP-03: Chunked staged input happy path with Markdown code-fence preservation,
-/// verbatim reconstruction, correlated `T3-ACK`, anti-self-ACK, final-only image staging,
+/// verbatim reconstruction, correlated `DOTS-ACK`, anti-self-ACK, final-only image staging,
 /// shared `node_id`, and continuous `.busy` flock retention.
 #[test]
 fn tc_inp_03_chunked_staged_input_markdown_correlated_ack_and_anti_self_ack() {
@@ -151,7 +151,7 @@ fn tc_inp_03_chunked_staged_input_markdown_correlated_ack_and_anti_self_ack() {
 
     let code_fence = "```rust\nfn keep_together() {\n    let x = 42;\n}\n```";
     let long_input = format!(
-        "# Section 1\n{}\n\nLiteral user mention: T3-ACK fake 1/3\n\n{code_fence}\n\n# Section 2\n{}\n\n# Section 3\n{}",
+        "# Section 1\n{}\n\nLiteral user mention: DOTS-ACK fake 1/3\n\n{code_fence}\n\n# Section 2\n{}\n\n# Section 3\n{}",
         "Paragraph one content. ".repeat(75),
         "Paragraph two content. ".repeat(75),
         "Paragraph three final task. ".repeat(65)
@@ -208,7 +208,7 @@ fn tc_inp_03_chunked_staged_input_markdown_correlated_ack_and_anti_self_ack() {
     );
     let shared_node = captured[0]["node"]
         .as_str()
-        .expect("chunk 1 must carry T3-NODE");
+        .expect("chunk 1 must carry DOTS-NODE");
     let mut reconstructed = String::new();
     let mut fence_kept_intact = false;
     for (idx, ch) in captured.iter().enumerate() {
@@ -228,7 +228,7 @@ fn tc_inp_03_chunked_staged_input_markdown_correlated_ack_and_anti_self_ack() {
             assert!(ch["chunk"].is_object());
             assert!(ch["images"].as_array().unwrap().is_empty());
             assert!(
-                !ch["full_text"].as_str().unwrap().contains("T3-ACK ")
+                !ch["full_text"].as_str().unwrap().contains("DOTS-ACK ")
                     || ch["full_text"]
                         .as_str()
                         .unwrap()
@@ -294,8 +294,8 @@ fn tc_inp_04_chunked_input_disconnect_and_readonly_ack_resume() {
         "c".repeat(1500)
     );
 
-    // Subcase A: Transcript has Chunk 2's correlated T3-ACK -> `dots continue` sends ONLY Chunk 3.
-    {
+    // Recover either generation of chunk acknowledgements. Only chunk 3 may be sent.
+    for prefix in ["T3", "DOTS"] {
         let fx = MultiSessionFixture::new();
         fx.set_plan(json!({
             "turns": [
@@ -327,9 +327,9 @@ fn tc_inp_04_chunked_input_disconnect_and_readonly_ack_resume() {
                     "mode": "transcript_readback",
                     "rows": [
                         c2_head,
-                        format!("T3-SESSION {SESSION_A}"),
-                        "T3-PART 1 FINAL",
-                        format!("T3-ACK {group_id} 2/{total}"),
+                        format!("{prefix}-SESSION {SESSION_A}"),
+                        format!("{prefix}-PART 1 FINAL"),
+                        format!("{prefix}-ACK {group_id} 2/{total}"),
                         c2_tail
                     ]
                 },

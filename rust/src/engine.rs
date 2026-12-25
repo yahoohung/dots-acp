@@ -73,8 +73,12 @@ fn split_suggestion(body: &str, head: &str) -> (String, Option<String>) {
     let Some((visible, metadata)) = body.trim_end().rsplit_once("\n\n") else {
         return (body.into(), None);
     };
-    let marker = format!("T3-NEXT-{head}:");
-    let Some(value) = metadata.strip_prefix(&marker) else {
+    let Some(value) = metadata
+        .strip_prefix("DOTS-NEXT-")
+        .or_else(|| metadata.strip_prefix("T3-NEXT-"))
+        .and_then(|tail| tail.strip_prefix(head))
+        .and_then(|tail| tail.strip_prefix(':'))
+    else {
         return (body.into(), None);
     };
     if visible.trim().is_empty() || metadata.contains('\n') {

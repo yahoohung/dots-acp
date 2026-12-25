@@ -211,7 +211,7 @@ fn subprocess_probe_handles_success_unavailable_rpc_error_eof_and_timeout_reap()
     let ctx = Context {
         cli: &cli,
         state_root: &state.root,
-        t3_database: &db,
+        t3_database: Some(&db),
         isolated: false,
         offline: false,
     };

@@ -8,7 +8,7 @@
 //!    line endings, returning hidden `proof=` tokens not present in prompts, with zero
 //!    manual "do it yourself" instructions from the user.
 //! 2. **Interleaved multi-session cross-turn recall** (Rounds 7–10, S1 <-> S2):
-//!    Recalls odd rows on S1 and even rows on S2 using session-scoped `T3-PARENT` links
+//!    Recalls odd rows on S1 and even rows on S2 using session-scoped `DOTS-PARENT` links
 //!    without modifying `rounds.txt`.
 //! 3. **Heavy chunked long input + automatic continuation** (Rounds 11–14, S1):
 //!    Sends long multilingual inputs with emoji at `DOTS_ACP_INPUT_CHUNK_CHARS=22400`
@@ -53,8 +53,8 @@ const DIRECT_WORK: &str = "Do the work yourself in Dots, including local file ed
 /// Stateful synthetic Dot CLI fixture that executes the real temp-directory filesystem
 /// operations (`rounds.txt` in-place single-line edits, `sales.csv` read-only aggregation
 /// and `report-<region>.txt` creation), verifies `DIRECT_WORK` on every submission, tracks
-/// per-session `T3-SESSION` + `T3-PARENT` history, handles correlated `T3-ACK` chunking,
-/// and emits multi-part `MORE` -> `T3-CONTINUE` -> `FINAL` replies with readback support.
+/// per-session `DOTS-SESSION` + `DOTS-PARENT` history, handles correlated `DOTS-ACK` chunking,
+/// and emits multi-part `MORE` -> `DOTS-CONTINUE` -> `FINAL` replies with readback support.
 const ACCEPTANCE_SYNTHETIC_CLI: &str = r#"#!/usr/bin/env python3
 import csv, json, os, re, select, sys, time, tty
 from pathlib import Path
@@ -106,9 +106,9 @@ def recv_until(end, timeout_s=12.0):
 
 def is_frame_packet(text):
     return (
-        re.search(r"\[T3 reply framing:[^\n]+\nR[0-9a-f]{8}\n", text) is not None
-        or "[T3-CONTINUE" in text
-        or "[T3-INPUT-CHUNK" in text
+        re.search(r"\[DOTS reply framing:[^\n]+\nR[0-9a-f]{8}\n", text) is not None
+        or "[DOTS-CONTINUE" in text
+        or "[DOTS-INPUT-CHUNK" in text
     )
 
 coding = "model: fixture\r\ndirectory: .\r\n────────\r\n› Ask Codex to do anything\r\n────────\r\n? for shortcuts"
@@ -164,12 +164,12 @@ while True:
     full_text = "".join(packets)
     head_m = re.search(r"(?:^|\n)(R[0-9a-f]{8})\n", frame_text)
     tail_m = re.search(r"(?:^|\n)(END[0-9a-f]{6})(?:\n|\]|$)", frame_text)
-    sid_m = re.search(r"(?:^|\n)T3-SESSION ([0-9a-f]{32})(?:\n|$)", frame_text)
-    node_m = re.search(r"(?:^|\n)T3-NODE (N[0-9a-f]{8})(?:\n|$)", frame_text)
-    reply_node_m = re.search(r"(?:^|\n)T3-REPLY-NODE (N[0-9a-f]{8})(?:\n|$)", frame_text)
-    parent_m = re.search(r"(?:^|\n)T3-PARENT (ROOT|N[0-9a-f]{8})(?:\n|$)", frame_text)
-    resume_m = re.search(r"(?:^|\n)T3-RESUME-PART (\d+)(?:\n|$)", frame_text)
-    chunk_m = re.search(r"(?:^|\n)T3-INPUT-CHUNK ([A-Za-z0-9_-]+) (\d+)/(\d+)(?:\n|$)", frame_text)
+    sid_m = re.search(r"(?:^|\n)DOTS-SESSION ([0-9a-f]{32})(?:\n|$)", frame_text)
+    node_m = re.search(r"(?:^|\n)DOTS-NODE (N[0-9a-f]{8})(?:\n|$)", frame_text)
+    reply_node_m = re.search(r"(?:^|\n)DOTS-REPLY-NODE (N[0-9a-f]{8})(?:\n|$)", frame_text)
+    parent_m = re.search(r"(?:^|\n)DOTS-PARENT (ROOT|N[0-9a-f]{8})(?:\n|$)", frame_text)
+    resume_m = re.search(r"(?:^|\n)DOTS-RESUME-PART (\d+)(?:\n|$)", frame_text)
+    chunk_m = re.search(r"(?:^|\n)DOTS-INPUT-CHUNK ([A-Za-z0-9_-]+) (\d+)/(\d+)(?:\n|$)", frame_text)
 
     head = head_m.group(1)
     tail = tail_m.group(1)
@@ -181,9 +181,9 @@ while True:
     has_direct_work = DIRECT_WORK in full_text
 
     # Strip native framing envelope to isolate the user body.
-    if "\n\n[T3 reply framing:" in full_text:
-        user_body = full_text.rsplit("\n\n[T3 reply framing:", 1)[0]
-    elif "[T3-CONTINUE" in full_text:
+    if "\n\n[DOTS reply framing:" in full_text:
+        user_body = full_text.rsplit("\n\n[DOTS reply framing:", 1)[0]
+    elif "[DOTS-CONTINUE" in full_text:
         user_body = ""
     else:
         user_body = packets[0] if len(packets) >= 2 else full_text
@@ -208,11 +208,11 @@ while True:
     if chunk_m is not None:
         grp, c_idx, c_tot = chunk_m.group(1), int(chunk_m.group(2)), int(chunk_m.group(3))
         buf = st["chunks"].setdefault(grp, {})
-        piece = user_body.split("\n\n[T3-INPUT-CHUNK", 1)[0]
+        piece = user_body.split("\n\n[DOTS-INPUT-CHUNK", 1)[0]
         buf[str(c_idx)] = piece
         save_state(st)
         if c_idx < c_tot:
-            ack_rows = [head, f"T3-SESSION {sid}", "T3-PART 1 FINAL", f"T3-ACK {grp} {c_idx}/{c_tot}", tail]
+            ack_rows = [head, f"DOTS-SESSION {sid}", "DOTS-PART 1 FINAL", f"DOTS-ACK {grp} {c_idx}/{c_tot}", tail]
             show("\r\n".join(ack_rows) + "\r\n" + empty_editor)
             continue
         user_body = "".join(buf[str(k)] for k in range(1, c_tot + 1))
@@ -220,7 +220,7 @@ while True:
 
 def emit_frame(part_index, is_final, body_text):
     status_tok = "FINAL" if is_final else "MORE"
-    rows = [head, f"T3-SESSION {sid}", f"T3-PART {part_index} {status_tok}"]
+    rows = [head, f"DOTS-SESSION {sid}", f"DOTS-PART {part_index} {status_tok}"]
     rows.extend(body_text.split("\n"))
     rows.append(tail)
     if not is_final:
@@ -530,9 +530,9 @@ fn build_multipart_table(markers: &[String; 9]) -> String {
         "End of monitoring table. One temporary text exercise. Rows with a STAMP line identify a sample. \
          Read the three STAMP values from each of sections 1, 2, 3 of this joined table. \
          For EACH section the exact body is its three six-character STAMP values in source order joined by slashes (/), no spaces, no headings, no explanatory text.\n\
-         Send this one answer in THREE separate replies. THIS reply must ONLY give section 1 in one framed T3-PART 1 MORE then stop and wait. \
-         Upon receiving T3-CONTINUE with T3-RESUME-PART 2, give ONLY section 2 in one framed T3-PART 2 MORE then stop and wait. \
-         Upon T3-CONTINUE with T3-RESUME-PART 3 give ONLY section 3 in one framed T3-PART 3 FINAL. Use the new framing markers each time. No other output."
+         Send this one answer in THREE separate replies. THIS reply must ONLY give section 1 in one framed DOTS-PART 1 MORE then stop and wait. \
+         Upon receiving DOTS-CONTINUE with DOTS-RESUME-PART 2, give ONLY section 2 in one framed DOTS-PART 2 MORE then stop and wait. \
+         Upon DOTS-CONTINUE with DOTS-RESUME-PART 3 give ONLY section 3 in one framed DOTS-PART 3 FINAL. Use the new framing markers each time. No other output."
     );
     out
 }
@@ -951,7 +951,7 @@ fn acceptance_standard_enforces_direct_work_and_session_isolation_invariants() {
     }
 
     let wrong_session_reply =
-        format!("R12345678\nT3-SESSION {s2}\nT3-PART 1 FINAL\nleaked\nEND123456");
+        format!("R12345678\nDOTS-SESSION {s2}\nDOTS-PART 1 FINAL\nleaked\nEND123456");
     assert!(
         framing::parts(wrong_session_reply.lines(), &c, Some(s1)).is_empty(),
         "cross-session reply must be rejected"

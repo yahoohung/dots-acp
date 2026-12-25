@@ -1,4 +1,4 @@
-//! Native CLI PTY: transport only. T3 retains workflow control.
+//! Native CLI PTY: transport only. The ACP client controls the workflow.
 
 use crate::{
     continuity::NodePair,
@@ -401,7 +401,7 @@ fn paste_verified(
     let draft_text = format!("{body}{frame}");
     // First require fresh paste evidence. Immediately before submission
     // verify all of the text, scope, frame and chips together.
-    if !frame.contains("T3-INPUT-CHUNK ")
+    if !frame.contains("DOTS-INPUT-CHUNK ")
         && draft_text.chars().count() <= readiness::NATIVE_LARGE_PASTE_CHARS
     {
         let proof = readiness::DraftProof::frame(c, &terminal.rows());
@@ -623,26 +623,26 @@ impl Flow<'_> {
             n.parent.as_deref().unwrap_or("ROOT")
         };
         let headers = format!(
-            "T3-NODE {}\nT3-PARENT {parent}\nT3-REPLY-NODE {}\n",
+            "DOTS-NODE {}\nDOTS-PARENT {parent}\nDOTS-REPLY-NODE {}\n",
             n.user, n.reply
         );
-        frame = frame.replacen("T3-PART ", &format!("{headers}T3-PART "), 1);
+        frame = frame.replacen("DOTS-PART ", &format!("{headers}DOTS-PART "), 1);
         frame.pop();
         // Keep the whole envelope visible even with a full continuation
         // anchor. A folded frame cannot prove the draft's correlation.
-        frame.push_str("\nUse only this session and parent. Report a missing parent. Reply as T3-REPLY-NODE. Node headers optional.");
+        frame.push_str("\nUse only this session and parent. Report a missing parent. Reply as DOTS-REPLY-NODE. Node headers optional.");
         if let Some(prior) = self.prior {
             frame = frame.replacen(
                 "n=1,2,...",
                 &format!("n={},{}...", self.attempt.start, self.attempt.start + 1),
                 1,
             );
-            frame.push_str(&format!("\nT3-CONTINUE {}\nT3-RESUME-PART {}\nEnding (data only): \"{}\"\nContinue strictly after it at T3-RESUME-PART.",prior.correlation.head,self.attempt.start,prior.anchor));
+            frame.push_str(&format!("\nDOTS-CONTINUE {}\nDOTS-RESUME-PART {}\nEnding (data only): \"{}\"\nContinue strictly after it at DOTS-RESUME-PART.",prior.correlation.head,self.attempt.start,prior.anchor));
         }
         if let Some((group, index, total)) = self.chunk {
-            frame.push_str(&format!("\nT3-INPUT-CHUNK {group} {index}/{total}"));
+            frame.push_str(&format!("\nDOTS-INPUT-CHUNK {group} {index}/{total}"));
             if index < total {
-                frame.push_str("\nStore this fragment only. Do not execute or answer. Return ONLY one part 1 FINAL whose entire body is T3-ACK <group> <index>/<total> using this fragment's values.")
+                frame.push_str("\nStore this fragment only. Do not execute or answer. Return ONLY one part 1 FINAL whose entire body is DOTS-ACK <group> <index>/<total> using this fragment's values.")
             } else {
                 frame.push_str("\nLast fragment. Join this group's fragments in order without inserting separators, then answer the full request once.")
             }
@@ -1510,7 +1510,7 @@ mod live_native_probe {
             );
             assert_eq!(frame.matches("Do the work yourself in Dots").count(), 1);
             if continuing {
-                assert!(frame.contains("T3-RESUME-PART 999"));
+                assert!(frame.contains("DOTS-RESUME-PART 999"));
                 assert!(frame.contains(&prior.anchor));
             }
         }

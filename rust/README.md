@@ -4,7 +4,7 @@ The standalone Rust adapter connects ACP clients to the native Dot CLI on macOS.
 
 ## CLI commands
 
-The adapter includes the [standalone ACP v2 preview](../research/acp-v2/README.md). Select it with `--acp-v2`. T3 compatibility stays on ACP v1.
+The adapter includes the [standalone ACP v2 preview](../research/acp-v2/README.md). Select it with `--acp-v2`. See [optional client integrations](../CLIENTS.md) for client-specific flags.
 
 ```sh
 dots-acp                         # Start the ACP v1 stdio server
@@ -18,9 +18,9 @@ dots-acp --help                  # Show usage and options
 
 Add `--isolated-profile [--state-dir PATH]` to scope `login`, `logout`, `status`, `doctor`, or the server to an adapter-private native profile. Pass `--offline` to `doctor` to skip the read-only network reachability probe. Quota/credit information is shown only when exposed by a reliable native backend interface (never inferred).
 
-## Long messages and conversation links in 0.6.0
+## Long messages and conversation links
 
-Version 0.6.0 keeps v1 as the default. **Every native submission
+ACP v1 is the default. **Every native submission
 automatically asks your dot to do the work itself.** This includes local
 file edits, steering, input fragments and manual or automatic continuations.
 The adapter asks your dot to stop and explain if it would need to start
@@ -88,7 +88,7 @@ is updated. A retained idempotency key still resolves to the original input.
 
 | Protocol | Vendor metadata under `params.update` |
 | --- | --- |
-| v1, including T3 | `_meta.dotsCli` |
+| ACP v1 | `_meta.dotsCli` |
 | v2 preview | `_meta["io.github.yahoohung/dotsCli"]` |
 
 Read `nodeId` and `parentNodeId` inside that object. The v2 key follows
@@ -103,9 +103,19 @@ supersession. The receipt cleanup window is seven days with protection
 for active work and the most recent confirmed heads. This cleanup does
 not delete ACP conversation history or remote messages.
 
-Before downgrading, stop the adapter and back up its private state. Resolve
-paused work with this version first. Older versions can read the original
-history columns but cannot resume new staged inputs or continuations.
+### Storage and upgrades
+
+Fresh installations use `~/.local/state/dots-acp`. The server, login commands
+and diagnostic commands use the same path selection. An explicit `--state-dir`
+takes precedence over `DOTS_ACP_STATE_DIR` and both override the default.
+
+Starting with 0.6.1, new native requests use `DOTS-SESSION`, `DOTS-NODE`,
+`DOTS-PARENT` and `DOTS-REPLY-NODE` for context. The adapter verifies
+`DOTS-PART` replies and `DOTS-ACK` acknowledgements. It also reads the older
+envelopes during recovery. Marker-like text inside the reply stays intact.
+
+Finish pending uploads and replies before downgrading. See the
+[upgrade and rollback notes](../CLIENTS.md#upgrading-from-060-or-earlier).
 
 ## Build and test
 
@@ -145,7 +155,7 @@ in both builds.
 | --- | --- |
 | `rpc`, `prompt` | ACP request and content validation |
 | `framing`, `readiness` | Session-scoped frames and native composer predicates |
-| `state`, `receipt` | Private state and read-only T3 ownership verification |
+| `state`, `receipt` | Private state and optional client ownership verification |
 | `attachments`, `journal` | Attachment verification, SQLite receipts and continuation checkpoints |
 | `continuity`, `engine/logical` | Message links, size limits, staged input and reply continuation |
 | `auth` | Native CLI authentication and separate profile |
@@ -155,7 +165,7 @@ in both builds.
 | `mcp` | Standalone stdio negotiation, discovery, calls and subprocess cleanup |
 | `engine`, `server` | Narrow native execution contract and ACP session lifecycle |
 
-The native terminal is not an ACP backend with independent conversation memory: execution remains in the signed-in Dot room, and T3 controls conversation lifecycle. Cancellation stops local transport only; remote cancellation is unconfirmed.
+Your ACP client opens and manages conversations. The adapter keeps a separate local history for each session. Your signed-in dot may still share memory across sessions. Canceling stops local delivery. Remote cancellation remains unconfirmed.
 
 ## Acceptance testing
 
@@ -184,7 +194,7 @@ Regression fixtures cover unsent same-run instructions, stale same-length placeh
 
 ## Pinned ACP v1 and v2 interoperability fixture
 
-The standalone test executable in `examples/tck_fixture_agent.rs` uses the production ACP server with a local deterministic backend. It cannot invoke the native Dot, credentials, T3, or a model. Build it with:
+The standalone test executable in `examples/tck_fixture_agent.rs` uses the production ACP server with a local deterministic backend. It cannot invoke the native Dot, credentials, a client application, or a model. Build it with:
 
 ```sh
 cargo build --locked --example tck_fixture_agent

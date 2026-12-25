@@ -390,7 +390,8 @@ fn anchor(text: &str) -> String {
     static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     TOKENS
         .get_or_init(|| {
-            regex::Regex::new(r"(?i)(T3-[a-z0-9-]+|R[0-9a-f]{8}|END[0-9a-f]{6}|\p{Cf})").unwrap()
+            regex::Regex::new(r"(?i)((?:DOTS|T3)-[a-z0-9-]+|R[0-9a-f]{8}|END[0-9a-f]{6}|\p{Cf})")
+                .unwrap()
         })
         .replace_all(&raw, " ")
         .split_whitespace()

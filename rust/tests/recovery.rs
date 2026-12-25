@@ -111,7 +111,7 @@ show("? for shortcuts · "+footer)
 frame=receive(b"\x1b[201~")[6:-6].decode()
 head=re.search(r"\n(R[0-9a-f]{8})\n",frame)[1]
 tail=re.search(r"\n(END[0-9a-f]{6})\n",frame)[1]
-sid=re.search(r"\nT3-SESSION ([0-9a-f]{32})\n",frame)[1]
+sid=re.search(r"\nDOTS-SESSION ([0-9a-f]{32})\n",frame)[1]
 show(frame.replace("\n","\r\n")+"\r\n"+footer)
 assert receive(b"\r")==b"\r"
 with open("submitted.fixture","x") as f:f.write("\n".join([head,tail,sid]))

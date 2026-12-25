@@ -993,12 +993,12 @@ fn v1_mcp_handshake_faults_turn_tool_limits_and_server_io_lease_errors() {
     assert!(framing::paste_packet("bad\x07bell").is_err());
     assert!(framing::paste_packet("   ").is_err());
 
-    // transcript_parts edge cases: missing next row, non-session T3-PART, bad gutter glyph, bad width, missing T3-PART line, aborted by repeated head.
+    // transcript_parts edge cases: missing next row, non-session DOTS-PART, bad gutter glyph, bad width, missing DOTS-PART line, aborted by repeated head.
     let sid_hex = "0123456789abcdef0123456789abcdef";
     let rows = vec![
         format!("nonspace{}", c.head),
         format!("  {}", c.head),
-        "  T3-PART 1 FINAL".to_string(),
+        "  DOTS-PART 1 FINAL".to_string(),
         "  hello".to_string(),
         format!("  {}", c.tail),
     ];
@@ -1008,13 +1008,13 @@ fn v1_mcp_handshake_faults_turn_tool_limits_and_server_io_lease_errors() {
 
     let bad_rows = vec![
         format!("  {}", c.head),
-        format!("xxT3-SESSION {sid_hex}"),
+        format!("xxDOTS-SESSION {sid_hex}"),
         format!("  {}", c.head),
-        format!("  T3-SESSION {sid_hex}"),
+        format!("  DOTS-SESSION {sid_hex}"),
         "  NOT-PART".to_string(),
         format!("  {}", c.head),
-        format!("  T3-SESSION {sid_hex}"),
-        "  T3-PART 1 FINAL".to_string(),
+        format!("  DOTS-SESSION {sid_hex}"),
+        "  DOTS-PART 1 FINAL".to_string(),
         format!("  {}", c.head),
         format!("  {}", c.head),
     ];

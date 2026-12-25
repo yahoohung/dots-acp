@@ -23,7 +23,7 @@ fn passive_check_and_generic_prompt_denied() {
     assert!(check.status.success());
     let v: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(v["dot_authentication"], "unverified");
-    assert_eq!(v["t3_store_present"], false);
+    assert!(v.get("t3_store_present").is_none());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     let bad = Command::new(bin)
         .args(["--login"])
@@ -77,7 +77,7 @@ fn passive_check_and_generic_prompt_denied() {
     assert!(child.wait().unwrap().success());
     assert!(!home
         .path()
-        .join(".local/state/t3-dots-acp/composer-sends.sqlite")
+        .join(".local/state/dots-acp/composer-sends.sqlite")
         .exists());
 }
 
@@ -399,7 +399,7 @@ fn doctor_status_and_logout_with_synthetic_cli_fixture() {
     let ctx = Context {
         cli: &cli,
         state_root: &state.root,
-        t3_database: &db,
+        t3_database: Some(&db),
         isolated: true,
         offline: false,
     };
@@ -500,7 +500,7 @@ fn doctor_status_and_logout_with_synthetic_cli_fixture() {
     let missing_ctx = Context {
         cli: &root.path().join("missing-cli"),
         state_root: &state.root,
-        t3_database: &db,
+        t3_database: Some(&db),
         isolated: true,
         offline: false,
     };
@@ -527,4 +527,69 @@ fn staged_registry_manifest_matches_adapter_identity() {
     let parsed: Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
     assert_eq!(parsed["id"], dots_acp::ADAPTER_ID);
     assert_eq!(parsed["name"], dots_acp::ADAPTER_DISPLAY_NAME);
+}
+
+#[test]
+fn standalone_diagnostics_only_probe_the_client_store_on_request() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".t3/userdata/statev2.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    fs::write(db, b"fixture").unwrap();
+    for flags in [&["--check"][..], &["status"], &["doctor", "--offline"]] {
+        for compat in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_dots-acp"));
+            cmd.env("HOME", home.path())
+                .env_remove("DOTS_ACP_STATE_DIR")
+                .args(flags);
+            if compat {
+                cmd.arg("--t3-compat");
+            }
+            if flags[0] != "--check" {
+                let raw = cmd.output().unwrap().stdout;
+                let s = String::from_utf8(raw).unwrap().to_lowercase();
+                assert!(!s.is_empty());
+                assert_eq!(s.contains("t3"), compat);
+                cmd.arg("--json");
+            }
+            let v: Value = serde_json::from_slice(&cmd.output().unwrap().stdout).unwrap();
+            assert_eq!(v.to_string().contains("\"t3_store_present\":true"), compat);
+            if !compat {
+                assert!(!v.to_string().to_lowercase().contains("t3"));
+            }
+        }
+    }
+}
+
+#[test]
+fn state_defaults_keep_upgrades_and_explicit_paths_separate() {
+    for legacy in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join(".local/state/t3-dots-acp");
+        let new = home.path().join(".local/state/dots-acp");
+        if legacy {
+            State::open(old.clone()).unwrap();
+        }
+        let init = |env_path: Option<&std::path::Path>, arg: Option<&std::path::Path>| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_dots-acp"));
+            cmd.env("HOME", home.path())
+                .env_remove("DOTS_ACP_STATE_DIR");
+            if let Some(p) = env_path {
+                cmd.env("DOTS_ACP_STATE_DIR", p);
+            }
+            if let Some(p) = arg {
+                cmd.arg("--state-dir").arg(p);
+            }
+            assert!(cmd.output().unwrap().status.success());
+        };
+        let explicit = home.path().join("explicit");
+        let from_env = home.path().join("env");
+        init(Some(&from_env), Some(&explicit));
+        assert!(explicit.is_dir() && !from_env.exists());
+        init(Some(&from_env), None);
+        assert!(from_env.is_dir() && !new.exists());
+        init(None, None);
+        assert_eq!(new.is_dir(), !legacy);
+        assert_eq!(old.is_dir(), legacy);
+        assert!(!home.path().join(".t3").exists());
+    }
 }

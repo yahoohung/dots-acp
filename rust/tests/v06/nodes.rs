@@ -28,12 +28,12 @@ fn tc_node_01_new_session_root_node_and_framing_anchor() {
     assert_eq!(captured.len(), 1);
     let node = captured[0]["node"]
         .as_str()
-        .expect("Turn 1 framing must include T3-NODE N<8hex>");
+        .expect("Turn 1 framing must include DOTS-NODE N<8hex>");
     assert!(is_valid_node_id(node), "invalid node_id format: {node}");
     assert_eq!(
         captured[0]["parent"].as_str(),
         Some("ROOT"),
-        "First turn in new session must emit T3-PARENT ROOT"
+        "First turn in new session must emit DOTS-PARENT ROOT"
     );
 
     let db = fx.open_journal_ro();
@@ -114,7 +114,7 @@ fn tc_node_02_linear_multi_turn_parent_chain() {
     assert_eq!(
         captured[1]["parent"].as_str(),
         Some(agent1.as_str()),
-        "Turn 2 must point T3-PARENT to Turn 1's confirmed agent node"
+        "Turn 2 must point DOTS-PARENT to Turn 1's confirmed agent node"
     );
     let edges: Vec<(String, Option<String>, String)> = db.prepare("SELECT node_id,parent_node_id,status FROM message_nodes WHERE session_id=? ORDER BY seq").unwrap().query_map([SESSION_A],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap().map(Result::unwrap).collect();
     let ids = [
@@ -177,22 +177,22 @@ fn tc_node_04_reply_side_node_echo_stripping_conflict_and_transcript_gutter() {
     }
     let c = Correlation::new("R12345678", "END123456").unwrap();
 
-    // Case 1: Backward-compatible v0.5.1 reply without T3-NODE / T3-PARENT.
+    // Case 1: Backward-compatible v0.5.1 reply without node headers.
     let v051 = format!("R12345678\nT3-SESSION {SESSION_A}\nT3-PART 1 FINAL\nclean body\nEND123456");
     let parsed = framing::parts(v051.lines(), &c, Some(SESSION_A));
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].body, "clean body");
 
-    // Case 2: Optional matching echo (full, reversed, only T3-NODE, only T3-PARENT) accepted & stripped.
+    // Case 2: Optional matching echo (full, reversed, only DOTS-NODE, only DOTS-PARENT) accepted & stripped.
     for (label, headers) in [
-        ("full", "T3-NODE N11111111\nT3-PARENT N00000000"),
-        ("reversed", "T3-PARENT N00000000\nT3-NODE N11111111"),
-        ("only-node", "T3-NODE N11111111"),
-        ("only-parent", "T3-PARENT N00000000"),
-        ("root-parent", "T3-PARENT ROOT"),
+        ("full", "DOTS-NODE N11111111\nDOTS-PARENT N00000000"),
+        ("reversed", "DOTS-PARENT N00000000\nDOTS-NODE N11111111"),
+        ("only-node", "DOTS-NODE N11111111"),
+        ("only-parent", "DOTS-PARENT N00000000"),
+        ("root-parent", "DOTS-PARENT ROOT"),
     ] {
         let echoed = format!(
-            "R12345678\nT3-SESSION {SESSION_A}\n{headers}\nT3-PART 1 FINAL\nbody-{label}\nEND123456"
+            "R12345678\nDOTS-SESSION {SESSION_A}\n{headers}\nDOTS-PART 1 FINAL\nbody-{label}\nEND123456"
         );
         let p = framing::parts(echoed.lines(), &c, Some(SESSION_A));
         assert_eq!(
@@ -210,13 +210,13 @@ fn tc_node_04_reply_side_node_echo_stripping_conflict_and_transcript_gutter() {
         let mut t_rows = vec![
             "/ T R A N S C R I P T".to_string(),
             "    助手          R12345678".to_string(),
-            format!("                │ T3-SESSION {SESSION_A}"),
+            format!("                │ DOTS-SESSION {SESSION_A}"),
         ];
         for h in headers.lines() {
             t_rows.push(format!("                │ {h}"));
         }
         t_rows.extend([
-            "                │ T3-PART 1 FINAL".to_string(),
+            "                │ DOTS-PART 1 FINAL".to_string(),
             "                │ fn main() {".to_string(),
             "                │     ok();".to_string(),
             "                │ }".to_string(),
@@ -231,16 +231,16 @@ fn tc_node_04_reply_side_node_echo_stripping_conflict_and_transcript_gutter() {
         assert_eq!(tp[0].body, "fn main() {\n    ok();\n}");
     }
 
-    // Case 4: Body quoting literal T3-PARENT inside Markdown code fence is preserved verbatim.
+    // Case 4: Body quoting literal DOTS-PARENT inside Markdown code fence is preserved verbatim.
     let quoted = format!(
-        "R12345678\nT3-SESSION {SESSION_A}\nT3-PART 1 FINAL\n```text\nT3-PARENT N99999999\n```\nEND123456"
+        "R12345678\nDOTS-SESSION {SESSION_A}\nDOTS-PART 1 FINAL\n```text\nDOTS-PARENT N99999999\n```\nEND123456"
     );
     let parsed_quoted = framing::parts(quoted.lines(), &c, Some(SESSION_A));
     assert_eq!(parsed_quoted.len(), 1);
-    assert!(parsed_quoted[0].body.contains("T3-PARENT N99999999"));
+    assert!(parsed_quoted[0].body.contains("DOTS-PARENT N99999999"));
 
-    // Case 5: Legacy non-logical mode (`session = None`) does not crash on T3-NODE lines.
-    let non_logical = "R12345678\nT3-NODE N11111111\nT3-PART 1 FINAL\nlegacy\nEND123456";
+    // Case 5: Legacy non-logical mode (`session = None`) does not crash on DOTS-NODE lines.
+    let non_logical = "R12345678\nDOTS-NODE N11111111\nDOTS-PART 1 FINAL\nlegacy\nEND123456";
     let _ = framing::parts(non_logical.lines(), &c, None);
 }
 
@@ -250,31 +250,34 @@ fn tc_node_04_conflicting_headers_fail_immediately() {
         return;
     }
 
-    // Case 3: Contradictory / malformed / duplicate node headers under matching R + T3-SESSION
+    // Case 3: Contradictory / malformed / duplicate node headers under matching R + DOTS-SESSION
     // MUST fail fast as hard integrity conflict (code 46), never idle-timeout or emit to client.
     let _env = EnvGuard::set(&[("DOTS_ACP_IDLE_TIMEOUT_S", Some("5"))]);
     for (case_name, bad_headers) in [
         (
             "mismatched-parent",
-            json!(["T3-NODE {node}", "T3-PARENT N99999999"]),
+            json!(["DOTS-NODE {node}", "DOTS-PARENT N99999999"]),
         ),
         (
             "mismatched-node",
-            json!(["T3-NODE N88888888", "T3-PARENT ROOT"]),
+            json!(["DOTS-NODE N88888888", "DOTS-PARENT ROOT"]),
         ),
-        ("wrong-reply", json!(["T3-REPLY-NODE Nzzzzzzzz"])),
-        ("malformed-short", json!(["T3-NODE N123"])),
-        ("malformed-no-space", json!(["T3-NODE{node}"])),
-        ("missing-reply-node", json!(["T3-REPLY-NODE"])),
+        ("wrong-reply", json!(["DOTS-REPLY-NODE Nzzzzzzzz"])),
+        ("malformed-short", json!(["DOTS-NODE N123"])),
+        ("malformed-no-space", json!(["DOTS-NODE{node}"])),
+        ("missing-reply-node", json!(["DOTS-REPLY-NODE"])),
         (
             "duplicate-reply",
-            json!(["T3-REPLY-NODE {reply_node}", "T3-REPLY-NODE {reply_node}"]),
+            json!([
+                "DOTS-REPLY-NODE {reply_node}",
+                "DOTS-REPLY-NODE {reply_node}"
+            ]),
         ),
-        ("malformed-upper", json!(["T3-NODE NABCDEF01"])),
-        ("malformed-nonhex", json!(["T3-PARENT Nzzzzzzzz"])),
+        ("malformed-upper", json!(["DOTS-NODE NABCDEF01"])),
+        ("malformed-nonhex", json!(["DOTS-PARENT Nzzzzzzzz"])),
         (
             "duplicate-node",
-            json!(["T3-NODE {node}", "T3-NODE N77777777"]),
+            json!(["DOTS-NODE {node}", "DOTS-NODE N77777777"]),
         ),
     ] {
         let fx = MultiSessionFixture::new();
@@ -325,7 +328,7 @@ fn tc_node_05_steer_dag_lineage_and_pre_submit_steer_failure() {
     // Turn 1 (U1) disconnects immediately -> engine auto-readback consumes slot 2.
     // Turn 2b (steer) hits `non_empty_composer` (code 50, NOT retried by connect_ready) -> must NOT mark U1 superseded.
     // Turn 2a (steer) succeeds -> U2.parent = A0, U2.steered_from = U1, U1.status = superseded, A2.parent = U2.
-    // Turn 3 verifies T3-PARENT == A2.
+    // Turn 3 verifies DOTS-PARENT == A2.
     fx.set_plan(json!({
         "turns": [
             {"mode": "reply", "parts": [{"part_index": 1, "final": true, "body": "A0 done"}]},
@@ -431,7 +434,7 @@ fn tc_node_05_steer_dag_lineage_and_pre_submit_steer_failure() {
     assert_eq!(
         steer_cap["parent"].as_str(),
         Some(a0.as_str()),
-        "steer turn must set T3-PARENT to last confirmed node A0"
+        "steer turn must set DOTS-PARENT to last confirmed node A0"
     );
     let u2_node = steer_cap["node"].as_str().unwrap();
     let (u2_parent, u2_steered_from): (Option<String>, Option<String>) = db
@@ -490,7 +493,7 @@ fn tc_node_05_steer_dag_lineage_and_pre_submit_steer_failure() {
     assert_eq!(
         fx.captured_prompts().last().unwrap()["parent"].as_str(),
         Some(a2_node.as_str()),
-        "Turn 3 must anchor T3-PARENT to A2"
+        "Turn 3 must anchor DOTS-PARENT to A2"
     );
 }
 
@@ -603,7 +606,7 @@ fn tc_node_07_queue_cancellation_v2_and_pre_dispatch_head_cancel() {
     assert_eq!(
         fx.captured_prompts().last().unwrap()["parent"].as_str(),
         Some(a1.as_str()),
-        "U3 after pre-dispatch cancelled U2 must resolve T3-PARENT to A1"
+        "U3 after pre-dispatch cancelled U2 must resolve DOTS-PARENT to A1"
     );
     let cancelled_count: i64 = db
         .query_row(
@@ -943,7 +946,7 @@ fn tc_node_08_restart_persistence_and_transactional_7_day_prune() {
     assert_eq!(
         fx.captured_prompts().last().unwrap()["parent"].as_str(),
         Some(a1_node.as_str()),
-        "After prune + restart, Session A Turn 2 must still anchor T3-PARENT to A1"
+        "After prune + restart, Session A Turn 2 must still anchor DOTS-PARENT to A1"
     );
 }
 
@@ -1310,7 +1313,7 @@ fn tc_node_10_v2_retained_key_and_replay() {
     }
 
     // Subcase B + C: ACP v2 Turn 1 (with idempotencyKey retry), Turn 2, session/resume replay,
-    // normal state_update untouched, and PTY T3-NODE/T3-PARENT parity.
+    // normal state_update untouched, and PTY DOTS-NODE/DOTS-PARENT parity.
     let fx = MultiSessionFixture::new();
     fx.set_plan(json!({
         "turns": [
@@ -1399,7 +1402,7 @@ fn tc_node_10_v2_retained_key_and_replay() {
         .expect("v2 u2 parentNodeId");
     assert_eq!(v2_u2_parent, v2_a1_node);
 
-    // PTY framing parity check: T3-NODE and T3-PARENT pasted to PTY match the v2 vendor metadata.
+    // PTY framing parity check: DOTS-NODE and DOTS-PARENT pasted to PTY match the v2 vendor metadata.
     let captured = fx.captured_prompts();
     assert_eq!(
         captured.len(),
@@ -1491,7 +1494,7 @@ fn tc_node_11_mcp_multi_round_non_logical_compat_and_pre_submit_failure() {
     if isolated_case() {
         return;
     }
-    // Subcase B + C: logical = false omits T3-SESSION/NODE/PARENT; pre-submit failure leaves confirmed head intact.
+    // Subcase B + C: logical = false omits DOTS-SESSION/NODE/PARENT; pre-submit failure leaves confirmed head intact.
     let fx = MultiSessionFixture::new();
     fx.set_plan(json!({
         "turns": [
@@ -1508,7 +1511,7 @@ fn tc_node_11_mcp_multi_round_non_logical_compat_and_pre_submit_failure() {
     let cap_leg = &fx.captured_prompts()[0];
     assert!(
         cap_leg["node"].is_null() && cap_leg["parent"].is_null() && cap_leg["session"].is_null(),
-        "logical=false must NOT emit T3-SESSION/T3-NODE/T3-PARENT"
+        "logical=false must NOT emit DOTS-SESSION/DOTS-NODE/DOTS-PARENT"
     );
 
     let (r_fail0, _, disp0) = fx.run_standalone(SESSION_B, "fail before root", true, false);

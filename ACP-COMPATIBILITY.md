@@ -1,5 +1,50 @@
 # Dots ACP compatibility
 
+## Rust 0.6.1
+
+The macOS adapter starts as an ACP v1 stdio server with no arguments.
+The preview supports ACP v2 by explicit opt-in. See the
+[client options and upgrade guide](CLIENTS.md) for existing installations.
+
+### Protocol and recovery
+
+| Pinned TCK fixture | Mandatory pass / skip | Capability pass / skip | Advisory pass / skip | Informational pass / skip |
+| --- | ---: | ---: | ---: | ---: |
+| ACP v1 | 41 / 0 | 8 / 59 | 20 / 33 | 4 / 1 |
+| ACP v2 preview | 30 / 4 | 88 / 123 | 39 / 47 | 5 / 5 |
+
+The isolated fixture used the [same pinned revisions](#reproducible-protocol--coverage-tests-for-051)
+and recorded zero failures. The v2 fixture advertised no authentication
+methods and sent no qualifying agent request. This accounts for the
+four conditional mandatory skips listed under 0.6.0.
+
+The public source passed 274 offline tests with 5 ignored by default.
+An additional run with daily usage enabled passed 13 CLI and usage tests.
+[LLVM line coverage](rust/TESTING-TDD.md#1-coverage-targets-enforced-gate)
+was 95.21% for the ACP v1 scope, 95.39% for the v2 scope and 88.63% across
+the Rust source tree.
+
+The [18-turn acceptance suite](README.md#acceptance-test-suite) exercised
+file edits, conversation links, split input and reply continuation with a
+simulated native CLI. Recovery tests covered old and new reply headers,
+late acknowledgements after a disconnect, mixed or malformed headers and
+literal marker text in messages.
+
+### Signed macOS builds
+
+Both signed builds negotiated ACP versions and replayed two conversations
+containing long Unicode messages from 0.6.0 and 0.6.1 fixtures. The Intel
+build ran under Rosetta. In a temporary home, the 0.6.0 executable created
+a session. Version 0.6.1 reloaded a seeded exchange from the same database
+without copying it, and 0.6.0 read it again after rollback. Fresh installations
+used the new directory. Neither build followed an unsafe legacy symlink.
+
+Default diagnostics omitted client store information. The opt-in checks
+reported whether the store was present. Four native CLI checks covered
+startup, short and folded drafts, attachments and message links without
+sending a prompt. The earlier live service measurements below apply to the
+0.6.0 release candidate. This release did not repeat the live workload.
+
 ## Rust 0.6.0
 
 The native reply frame now asks the dot to perform the work itself,
@@ -15,7 +60,7 @@ new request. The first answer after an input upload starts without an
 extra separator. Replaying an older rc.1 conversation can restore the
 missing separator between chunks with the same reply and parent IDs.
 
-Version 0.6.0 keeps ACP v1 as the default and T3 route. The v2 preview
+Version 0.6.0 defaults to ACP v1. The v2 preview
 uses the reverse-DNS metadata key `io.github.yahoohung/dotsCli` for
 message links and unconfirmed delivery, following ACP-META-204. The v1
 key remains `dotsCli`. Clients can read `nodeId` and `parentNodeId`
@@ -66,7 +111,7 @@ sending a prompt. The live measurements below used the release candidate.
 
 ### Live file and conversation tests
 
-The final release uses the same Rust runtime source as the tested release candidate.
+Version 0.6.0 used the same Rust runtime source as its tested release candidate. This live run predates 0.6.1.
 
 The packaged `0.6.0-rc.3` adapter passed all 18 ACP v1 turns with the native Dot CLI.
 The run used `DOTS_ACP_AUTO_CONTINUE_MAX_ROUNDS=2` and
@@ -91,19 +136,17 @@ the same scenarios using a simulated CLI. They check adapter behavior.
 They cannot verify native memory isolation, account usage, or client rendering.
 See the [release criteria](rust/TESTING-TDD.md#4-release-acceptance-standard-v060).
 
-See [long messages and conversation links](rust/README.md#long-messages-and-conversation-links-in-060)
+See [long messages and conversation links](rust/README.md#long-messages-and-conversation-links)
 for recovery commands, opt-in limits, persistence and rollback.
 
 ## Rust 0.5.1
 
 The default standalone server runs **stable ACP v1** (`protocolVersion == 1`)
-over newline-delimited JSON-RPC 2.0 on stdio, so existing ACP v1 and T3 Code
-clients experience zero preview protocol churn. Developers who want to opt into
+over newline-delimited JSON-RPC 2.0 on stdio. Developers who want to opt into
 the ACP v2 preview can pass **`--experimental-acp-v2`** to enable automatic
 **ACP v1 / ACP v2** negotiation (`protocolVersion == 1` → v1,
 `protocolVersion >= 2` → v2). Optional `--acp-v1` and `--acp-v2` flags pin a
-single protocol version; `--t3-compat` remains pinned to ACP v1 and cannot be
-combined with `--experimental-acp-v2` or `--acp-v2`.
+single protocol version. See [client-specific restrictions](CLIENTS.md).
 
 Each session has a distinct ID, a canonical working directory, an ordered
 prompt queue and an owner-private SQLite event history. One live connection
@@ -114,8 +157,8 @@ The remote Dot room shares memory across logical sessions.
   current state without replay; `session/close` detaches the session and
   terminates local MCP processes. Supports text, resource links, embedded text
   context (`embeddedContext`), and local PNG/JPEG attachments. Standalone v1
-  sessions support permission-gated stdio MCP. The T3 compatibility path keeps
-  separate owner verification and does not attach the T3 bridge. HTTP and SSE
+  sessions support permission-gated stdio MCP. The optional client integration keeps
+  separate owner verification and does not attach the client bridge. HTTP and SSE
   MCP transports are unavailable.
 - **ACP v2**: Built on the pinned official Rust SDK (`agent-client-protocol`
   `5.10.0`, schema `1.26.1`), supporting `session/new`, `session/list`

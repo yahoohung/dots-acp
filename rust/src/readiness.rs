@@ -34,6 +34,8 @@ fn entry_blocked(rows: &[String]) -> bool {
         navigation(r)
             || r.contains("Dot · ")
             || r.contains("Summoning your Dot")
+            || r.contains("DOTS-SESSION ")
+            || r.contains("DOTS-PART ")
             || r.contains("T3-SESSION ")
             || r.contains("T3-PART ")
     }) || crate::native_fault::before(rows).is_some()
@@ -332,7 +334,7 @@ pub(crate) fn coherent_draft(
         // Only a separate frame paste may contribute a packet separator.
         return text == expected
             || ((n + frame.chars().count() > NATIVE_LARGE_PASTE_CHARS
-                || frame.contains("T3-INPUT-CHUNK "))
+                || frame.contains("DOTS-INPUT-CHUNK "))
                 && text.strip_suffix('\n') == Some(expected));
     }
     matches_editor_lines(text, expected, images)

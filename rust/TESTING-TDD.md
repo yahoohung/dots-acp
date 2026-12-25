@@ -95,11 +95,11 @@ and `DOTS_ACP_INPUT_CHUNK_CHARS=22400` (zero live Dot prompts) and enforces:
    - Only the target line changes byte-for-byte; untouched lines and line
      endings remain identical; hidden file-only proof tokens are read back.
 2. **Interleaved cross-session recall (Rounds 7–10, S1 ↔ S2)**:
-   - Each session recalls only its own prior edits via `T3-PARENT` anchors.
+   - Each session recalls only its own prior edits via `DOTS-PARENT` anchors.
    - Previously edited files remain byte-identical (read-only verification).
 3. **Chunked long input & automatic continuation (Rounds 11–14, S1)**:
    - Four bilingual/emoji prompts (11 input chunks total)
-     preserve all markers in order with correlated `T3-ACK` acknowledgements.
+     preserve all markers in order with correlated `DOTS-ACK` acknowledgements.
    - Round 13 exercises 3 input chunks + 2 automatic reply continuations
      (5 native submissions), exact `\n\n` paragraph separation, and shared
      `nodeId`/`parentNodeId` metadata across all reply chunks.
@@ -115,6 +115,18 @@ and `DOTS_ACP_INPUT_CHUNK_CHARS=22400` (zero live Dot prompts) and enforces:
    - Fresh-server `session/load` on S1 and S2 replays original prompts and
      Round 13's continued paragraph breaks verbatim with **zero** new native
      submissions.
+
+### Client independence and upgrade checks
+
+- In a fresh home, verify that the default server uses `dots-acp` for state.
+  Verify both explicit directory overrides and reuse of an older profile.
+- Check default human and JSON diagnostics with a client database present.
+  Only an explicit integration flag may enable those database checks.
+- Parse both generations of native envelopes, including transcript gutters,
+  node headers and a delayed acknowledgement after a disconnect. Reject
+  conflicting headers and preserve literal markers inside reply text.
+- Reopen two sessions on both signed builds and check the replayed messages,
+  links and UTF-8 content without sending another prompt.
 
 ### 4.2 Live acceptance with an authorized account
 

@@ -69,15 +69,15 @@ pub fn reply_frame(
         return Err("invalid logical session identifier");
     }
     let scope = session
-        .map(|s| format!("\nT3-SESSION {s}"))
+        .map(|s| format!("\nDOTS-SESSION {s}"))
         .unwrap_or_default();
-    let mut frame=format!("\n\n[T3 reply framing: EVERY message (ack/progress too):\n{}{scope}\nT3-PART <n> <status>\n<body>\n{}\nReplace placeholders. n=1,2,...; status=MORE until done, FINAL when finished. Split long replies at Markdown boundaries.",
+    let mut frame=format!("\n\n[DOTS reply framing: EVERY message (ack/progress too):\n{}{scope}\nDOTS-PART <n> <status>\n<body>\n{}\nReplace placeholders. n=1,2,...; status=MORE until done, FINAL when finished. Split long replies at Markdown boundaries.",
         c.head,c.tail);
     if let Some(previous) = steer {
-        frame.push_str(&format!(" T3-STEER {}: latest instruction for that request only; revise its work or continue if finished.",previous.head));
+        frame.push_str(&format!(" DOTS-STEER {}: latest instruction for that request only; revise its work or continue if finished.",previous.head));
     }
     if suggest {
-        frame.push_str(&format!(" Optional in FINAL only, blank line before last body line: T3-NEXT-{}: <short user-language next-message draft; display only>. Omit if unclear.",c.head));
+        frame.push_str(&format!(" Optional in FINAL only, blank line before last body line: DOTS-NEXT-{}: <short user-language next-message draft; display only>. Omit if unclear.",c.head));
     }
     // Keep this in the native envelope, outside the ACP message, chunk
     // checksums and replay history. A stored fragment still only gets an ACK.
@@ -93,21 +93,35 @@ pub struct Part {
     pub body: String,
 }
 
+// Read old native transcripts without rewriting reply bodies or user text.
+// A single envelope must use the same namespace for all structural headers.
+fn marker(line: &str) -> Option<(&str, &str)> {
+    let (ns, rest) = line.split_once('-')?;
+    matches!(ns, "DOTS" | "T3").then_some((ns, rest))
+}
+
 fn decode_body(body: &str, session: Option<&str>) -> Option<Part> {
     let body = body.trim_matches('\n');
     let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
     let (tag, content) = if let Some(id) = session {
-        if first.strip_prefix("T3-SESSION ")? != id {
+        let (ns, scope) = marker(first)?;
+        if scope.strip_prefix("SESSION ")? != id {
             return None;
         }
-        rest.split_once('\n').unwrap_or((rest, ""))
+        let (tag, content) = rest.split_once('\n')?;
+        let (part_ns, tag) = marker(tag)?;
+        if ns != part_ns {
+            return None;
+        }
+        (tag, content)
     } else {
-        if first.starts_with("T3-SESSION") {
+        let tag = marker(first).map_or("", |(_, tag)| tag);
+        if tag.starts_with("SESSION") {
             return None;
         }
-        (first, rest)
+        (tag, rest)
     };
-    if let Some(part) = tag.strip_prefix("T3-PART ") {
+    if let Some(part) = tag.strip_prefix("PART ") {
         let (n, state) = part.split_once(' ')?;
         if n.is_empty()
             || n.starts_with('0')
@@ -149,24 +163,30 @@ fn strip_node_headers(
     let Some(first) = rows.iter().position(|r| !r.is_empty()) else {
         return Ok(());
     };
-    if rows[first].strip_prefix("T3-SESSION ") != Some(sid) {
+    let Some((ns, scope)) = marker(&rows[first]) else {
+        return Ok(());
+    };
+    if scope.strip_prefix("SESSION ") != Some(sid) {
         return Ok(());
     }
     let mut count = 0;
     let mut seen = 0;
     let mut malformed = false;
     for row in &rows[first + 1..] {
-        let (tag, value) = row.split_once(' ').unwrap_or((row, ""));
+        let Some((node_ns, header)) = marker(row) else {
+            break;
+        };
+        let (tag, value) = header.split_once(' ').unwrap_or((header, ""));
         let (bit, matched) = match tag {
-            "T3-NODE" => (1, expected.is_none_or(|n| n.user == value)),
-            "T3-PARENT" => (
+            "NODE" => (1, expected.is_none_or(|n| n.user == value)),
+            "PARENT" => (
                 2,
                 expected.is_none_or(|n| n.parent.as_deref().unwrap_or("ROOT") == value),
             ),
-            "T3-REPLY-NODE" => (4, expected.is_none_or(|n| n.reply == value)),
-            _ if row.starts_with("T3-NODE")
-                || row.starts_with("T3-PARENT")
-                || row.starts_with("T3-REPLY-NODE") =>
+            "REPLY-NODE" => (4, expected.is_none_or(|n| n.reply == value)),
+            _ if header.starts_with("NODE")
+                || header.starts_with("PARENT")
+                || header.starts_with("REPLY-NODE") =>
             {
                 (0, false)
             }
@@ -174,14 +194,14 @@ fn strip_node_headers(
         };
         let valid =
             (bit == 2 && value == "ROOT") || value.strip_prefix('N').is_some_and(|n| hex(n, 8));
-        malformed |= !matched || !valid || seen & bit != 0;
+        malformed |= node_ns != ns || !matched || !valid || seen & bit != 0;
         seen |= bit;
         count += 1;
     }
     // Never accept a pasted framing template as evidence, including old
     // templates visible in a native transcript while preparing a resume.
     let tag = rows.get(first + 1 + count).map_or("", String::as_str);
-    if malformed && !tag.starts_with("T3-PART <") {
+    if malformed && !marker(tag).is_some_and(|(_, t)| t.starts_with("PART <")) {
         return Err("Conflicting native node headers. Delivery unconfirmed.");
     }
     rows.drain(first + 1..first + 1 + count);
@@ -251,23 +271,24 @@ pub(crate) fn checked_transcript(
         if prefix.len() > 128 || (!prefix.is_empty() && !prefix.starts_with(' ')) {
             continue;
         }
-        let scope = session.map(|id| format!("T3-SESSION {id}"));
         let Some(next_row) = rows.get(i + 1).map(|r| r.trim_end()) else {
             continue;
         };
         // The pager may draw a Unicode vertical rule after its indentation.
         // Recognize only layout glyphs, never arbitrary text in the gutter.
-        let gutter = if let Some(scope) = scope.as_ref() {
-            let Some(gutter) = next_row.strip_suffix(scope) else {
-                continue;
-            };
-            gutter
-        } else {
-            let Some((gutter, _)) = next_row.split_once("T3-PART ") else {
-                continue;
-            };
-            gutter
+        let Some((gutter, rest)) = ["DOTS-", "T3-"]
+            .into_iter()
+            .find_map(|prefix| next_row.split_once(prefix))
+        else {
+            continue;
         };
+        if let Some(id) = session {
+            if rest.strip_prefix("SESSION ") != Some(id) {
+                continue;
+            }
+        } else if !rest.starts_with("PART ") {
+            continue;
+        }
         if gutter.len() > 128
             || !gutter
                 .chars()

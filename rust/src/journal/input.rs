@@ -170,7 +170,11 @@ impl InputPlan {
     ) -> Result<(), Failure> {
         if part.index != Some(1)
             || !part.final_part
-            || part.body != format!("T3-ACK {} {index}/{total}", self.group)
+            || part
+                .body
+                .strip_prefix("DOTS-ACK ")
+                .or_else(|| part.body.strip_prefix("T3-ACK "))
+                != Some(format!("{} {index}/{total}", self.group).as_str())
         {
             return Err("Input ACK did not match. No later fragment was submitted.".into());
         }

@@ -150,7 +150,7 @@ pub(crate) fn reserve(
         .map_err(err)?
         != 1
     {
-        return Err("This T3 message was already attempted; it will not be sent again.".into());
+        return Err("This message was already attempted; it will not be sent again.".into());
     }
     let prefix = format!("{}:message:", result.run);
     let priors = {

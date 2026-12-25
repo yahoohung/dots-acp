@@ -12,7 +12,7 @@ use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
 pub struct Context<'a> {
     pub cli: &'a Path,
     pub state_root: &'a Path,
-    pub t3_database: &'a Path,
+    pub t3_database: Option<&'a Path>,
     pub isolated: bool,
     pub offline: bool,
 }
@@ -83,7 +83,7 @@ pub struct StatusReport {
     pub profile_safe: bool,
     pub state_directory: &'static str,
     pub active_turn: &'static str,
-    pub t3_store_present: bool,
+    pub t3_store_present: Option<bool>,
     pub timeouts: Result<TransportPolicy, &'static str>,
     pub quota: QuotaInfo,
 }
@@ -365,7 +365,7 @@ pub fn status(ctx: &Context<'_>) -> StatusReport {
         profile_safe,
         state_directory,
         active_turn,
-        t3_store_present: ctx.t3_database.is_file(),
+        t3_store_present: ctx.t3_database.map(Path::is_file),
         timeouts,
         quota: QuotaInfo::unavailable(),
     }
@@ -381,7 +381,7 @@ impl StatusReport {
             }),
             Err(msg) => json!({"error": msg}),
         };
-        json!({
+        let mut report = json!({
             "version": self.version,
             "release_status": self.release_status,
             "platform_supported": self.platform_supported,
@@ -399,14 +399,17 @@ impl StatusReport {
                 "directory": self.state_directory,
                 "active_turn": self.active_turn,
             },
-            "t3_store_present": self.t3_store_present,
             "transport_timeouts_s": timeouts,
             "quota": {
                 "available": self.quota.available,
                 "status": self.quota.status.as_str(),
                 "summary": self.quota.summary,
             }
-        })
+        });
+        if let Some(present) = self.t3_store_present {
+            report["t3_store_present"] = present.into();
+        }
+        report
     }
 
     pub fn render_human(&self) -> String {
@@ -442,14 +445,12 @@ impl StatusReport {
             "  State      : {} (turn: {})\n",
             self.state_directory, self.active_turn
         ));
-        out.push_str(&format!(
-            "  T3 Store   : {}\n",
-            if self.t3_store_present {
-                "present"
-            } else {
-                "absent"
-            }
-        ));
+        if let Some(present) = self.t3_store_present {
+            out.push_str(&format!(
+                "  T3 Store   : {}\n",
+                if present { "present" } else { "absent" }
+            ));
+        }
         match self.timeouts {
             Ok(p) => out.push_str(&format!(
                 "  Timeouts   : turn={}s, idle={}s, unknown={}s\n",
@@ -617,7 +618,11 @@ pub fn run(ctx: &Context<'_>) -> DoctorReport {
     let limitations = vec![
         "ACP cancellation stops local delivery. A dispatched native request may continue.",
         "Logical sessions share native Dot memory.",
-        "Standalone stdio MCP tools require client permission (ACP v1 and v2). T3 manages its own bridge.",
+        if ctx.t3_database.is_some() {
+            "T3 Code manages its own bridge in compatibility mode."
+        } else {
+            "Standalone stdio MCP tools require client permission (ACP v1 and v2)."
+        },
     ];
     checks.push(CheckItem {
         id: "protocol",
@@ -661,7 +666,7 @@ pub fn run(ctx: &Context<'_>) -> DoctorReport {
     let pty_ok = check_pty_available();
     let dir_health = inspect_state_dir(ctx.state_root);
     let active_turn = inspect_active_turn(ctx.state_root, dir_health);
-    let t3_present = ctx.t3_database.is_file();
+    let t3_present = ctx.t3_database.map(Path::is_file);
     let timeouts = TransportPolicy::from_env();
 
     let mut env_issues = Vec::new();
@@ -696,6 +701,22 @@ pub fn run(ctx: &Context<'_>) -> DoctorReport {
         }),
         Err(e) => json!({"error": e.message}),
     };
+    let mut env_details = json!({
+        "platform_supported": platform_ok,
+        "pty_available": pty_ok,
+        "state_directory": state_label,
+        "active_turn": active_turn,
+        "transport_timeouts_s": timeouts_json,
+    });
+    let mut summary = format!("macOS, PTY ok, state={state_label}");
+    if let Some(present) = t3_present {
+        env_details["t3_store_present"] = present.into();
+        summary.push_str(if present {
+            ", t3_store=present"
+        } else {
+            ", t3_store=absent"
+        });
+    }
     let (env_status, env_summary, env_remediation) = if !env_issues.is_empty() {
         (
             CheckStatus::Fail,
@@ -705,36 +726,18 @@ pub fn run(ctx: &Context<'_>) -> DoctorReport {
     } else if !env_warns.is_empty() {
         (
             CheckStatus::Warn,
-            format!(
-                "macOS, PTY ok, state={state_label}, t3_store={}; {}",
-                if t3_present { "present" } else { "absent" },
-                env_warns.join("; ")
-            ),
+            format!("{summary}; {}", env_warns.join("; ")),
             None,
         )
     } else {
-        (
-            CheckStatus::Pass,
-            format!(
-                "macOS, PTY ok, state={state_label}, t3_store={}",
-                if t3_present { "present" } else { "absent" }
-            ),
-            None,
-        )
+        (CheckStatus::Pass, summary, None)
     };
     checks.push(CheckItem {
         id: "environment",
         label: "Environment",
         status: env_status,
         summary: env_summary,
-        details: json!({
-            "platform_supported": platform_ok,
-            "pty_available": pty_ok,
-            "state_directory": state_label,
-            "active_turn": active_turn,
-            "t3_store_present": t3_present,
-            "transport_timeouts_s": timeouts_json,
-        }),
+        details: env_details,
         remediation: env_remediation,
     });
 

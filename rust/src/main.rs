@@ -49,7 +49,10 @@ Server Options:
   --acp-v1                              Pin server to ACP v1 only (default)
   --acp-v2                              Pin server to experimental ACP v2 only (preview)
   --logical-sessions                    Logical session framing (default)
-  --t3-compat                           Enable T3 compatibility mode (ACP v1; requires --logical-sessions)
+
+Optional Client Integrations:
+  --t3-compat                           T3 Code diagnostics (status, doctor, --check)
+                                        or ACP v1 server (requires --logical-sessions)
   --t3-provider-id ID                   T3 provider instance identifier (requires --t3-compat)
 
 Legacy Compatibility Flags:
@@ -176,7 +179,7 @@ where
             || args.v2
             || args.experimental_v2
             || args.logical
-            || args.t3
+            || (args.t3 && !matches!(args.command, Command::Status | Command::Doctor))
             || args.provider.is_some()
         {
             return Err("Server options cannot be used with this subcommand".into());
@@ -204,7 +207,7 @@ where
     if (args.v2 || args.experimental_v2) && args.t3 {
         return Err("ACP v2 requires standalone mode".into());
     }
-    if args.t3 && !args.logical {
+    if args.t3 && !args.logical && args.command == Command::Serve && !args.check {
         return Err("--t3-compat requires --logical-sessions".into());
     }
     if args.provider.as_ref().is_some_and(|id| {
@@ -245,7 +248,22 @@ fn state_root(args: &Args, home: &Path) -> PathBuf {
     args.state
         .clone()
         .or_else(|| std::env::var_os("DOTS_ACP_STATE_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| home.join(".local/state/t3-dots-acp"))
+        .unwrap_or_else(|| {
+            // Keep existing profiles, locks and pending turns together. Never copy
+            // live SQLite files. Let State::open reject unsafe paths as usual.
+            let base = home.join(".local/state");
+            let current = base.join("dots-acp");
+            let legacy = base.join("t3-dots-acp");
+            let missing = |path: &Path| {
+                path.symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            };
+            if missing(&current) && !missing(&legacy) {
+                legacy
+            } else {
+                current
+            }
+        })
 }
 
 fn protocol_mode(args: &Args) -> ProtocolMode {
@@ -275,7 +293,7 @@ fn run() -> Outcome {
         return Outcome::Error("HOME is unavailable".into());
     };
     let cli = PathBuf::from(auth::CLI);
-    let database = home.join(".t3/userdata/statev2.sqlite");
+    let database = args.t3.then(|| home.join(".t3/userdata/statev2.sqlite"));
     let root = state_root(&args, &home);
 
     if args.check {
@@ -287,10 +305,26 @@ fn run() -> Outcome {
             Ok(l) => l,
             Err(e) => return Outcome::Error(e.into()),
         };
-        println!(
-            "{}",
-            json!({"max_reply_bytes":limits.max_reply_bytes,"auto_continue_max_rounds":limits.auto_continue_max_rounds,"input_chunk_chars":limits.input_chunk_chars,"version":env!("CARGO_PKG_VERSION"),"platform_supported":cfg!(target_os="macos"),"native_cli_present":auth::native_present(&cli),"terminal_dependency_present":true,"t3_store_present":database.is_file(),"dot_authentication":"unverified","release_status":dots_acp::RELEASE_STATUS,"transport_timeouts_s":{"turn":policy.hard_limit.as_secs(),"idle_without_final":policy.idle_without_final.as_secs(),"unknown_without_progress":policy.unknown_without_progress.as_secs()}})
-        );
+        let mut check = json!({
+            "max_reply_bytes":limits.max_reply_bytes,
+            "auto_continue_max_rounds":limits.auto_continue_max_rounds,
+            "input_chunk_chars":limits.input_chunk_chars,
+            "version":env!("CARGO_PKG_VERSION"),
+            "platform_supported":cfg!(target_os="macos"),
+            "native_cli_present":auth::native_present(&cli),
+            "terminal_dependency_present":true,
+            "dot_authentication":"unverified",
+            "release_status":dots_acp::RELEASE_STATUS,
+            "transport_timeouts_s":{
+                "turn":policy.hard_limit.as_secs(),
+                "idle_without_final":policy.idle_without_final.as_secs(),
+                "unknown_without_progress":policy.unknown_without_progress.as_secs()
+            }
+        });
+        if let Some(db) = database {
+            check["t3_store_present"] = db.is_file().into();
+        }
+        println!("{check}");
         return Outcome::Ok;
     }
 
@@ -299,7 +333,7 @@ fn run() -> Outcome {
             let ctx = doctor::Context {
                 cli: &cli,
                 state_root: &root,
-                t3_database: &database,
+                t3_database: database.as_deref(),
                 isolated: args.isolated,
                 offline: true,
             };
@@ -330,7 +364,7 @@ fn run() -> Outcome {
             let ctx = doctor::Context {
                 cli: &cli,
                 state_root: &root,
-                t3_database: &database,
+                t3_database: database.as_deref(),
                 isolated: args.isolated,
                 offline: args.offline,
             };
@@ -461,7 +495,7 @@ fn run() -> Outcome {
     let mode = protocol_mode(&args);
     let backend = Arc::new(NativeEngine {
         store: Store {
-            database,
+            database: database.unwrap_or_default(),
             state,
             provider: args.provider.unwrap_or_else(|| DEFAULT_PROVIDER.into()),
         },

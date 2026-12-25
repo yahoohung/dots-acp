@@ -182,7 +182,7 @@ fn tc_node_04_readback_header_conflict_latches() {
     pause(&fx);
     let old = fx.captured_prompts().pop().unwrap();
     fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[
-        old["head"],format!("T3-SESSION {SESSION_A}"),"T3-PARENT Naaaaaaaa","T3-PART 2 FINAL","forged",old["tail"]]}]}));
+        old["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PARENT Naaaaaaaa","DOTS-PART 2 FINAL","forged",old["tail"]]}]}));
     let (r, p, sent) = fx.run_standalone(SESSION_A, "dots continue", true, false);
     assert!(r.is_err() && p.is_empty() && !sent);
     let db = fx.open_journal_ro();
@@ -298,9 +298,9 @@ fn tc_inp_03_ack_must_be_exclusive_and_correlated() {
     let _env = EnvGuard::set(&[("DOTS_ACP_INPUT_CHUNK_CHARS", Some("1024"))]);
     for override_text in [
         "echo",
-        "T3-ACK wrong 1/3",
-        "T3-ACK {group} 2/3",
-        "T3-ACK {group} 1/3\nextra",
+        "DOTS-ACK wrong 1/3",
+        "DOTS-ACK {group} 2/3",
+        "DOTS-ACK {group} 1/3\nextra",
     ] {
         let fx = MultiSessionFixture::new();
         fx.set_plan(json!({"turns":[{"auto_chunk_ack":true,"echo_prompt_in_scrollback":true,"echo_only":override_text=="echo","ack_override":override_text,"final_parts":[{"part_index":1,"final":true,"body":"wrongly accepted"}]}]}));
@@ -515,7 +515,7 @@ fn tc_cont_05_gap_fill_publishes_the_saved_final_once() {
     assert_eq!(cp(), (1, 6), "a gap cannot advance the resume cursor");
     let first = fx.captured_prompts().remove(0);
     fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[
-        first["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 2 MORE","middle",first["tail"]]}]}));
+        first["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 2 MORE","middle",first["tail"]]}]}));
     let (r, p, sent) = fx.run_standalone(SESSION_A, "dots continue", true, false);
     assert!(r.is_ok() && !sent, "{r:?}");
     assert_eq!(
@@ -735,7 +735,7 @@ fn tc_inp_04_restore_image_and_next_chunk_in_a_fresh_process() {
     assert!(before.iter().all(|v| v["images"] == json!([])));
     let second = &before[1];
     let group = second["chunk"]["group"].as_str().unwrap();
-    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[second["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 1 FINAL",format!("T3-ACK {group} 2/3"),second["tail"]]},
+    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[second["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 1 FINAL",format!("DOTS-ACK {group} 2/3"),second["tail"]]},
         {"expect_images":1,"parts":[{"part_index":1,"final":true,"body":"all together"}]}]}));
     let (r, p, sent) = fx.run_standalone(SESSION_A, "dots continue", true, false);
     assert!(r.is_ok() && sent && p.len() == 1, "{r:?}");
@@ -782,7 +782,7 @@ fn tc_inp_04_finishing_input_does_not_enable_auto_continue() {
     assert!(r.is_err() && sent);
     let first = fx.captured_prompts().remove(0);
     let group = first["chunk"]["group"].as_str().unwrap();
-    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 1 FINAL",format!("T3-ACK {group} 1/2"),first["tail"]]},
+    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 1 FINAL",format!("DOTS-ACK {group} 1/2"),first["tail"]]},
         {"parts":[{"part_index":1,"final":false,"body":"paused answer"}],"post_status":"idle","hold_s":9},
         {"mode":"transcript_readback","last_more":true},
         {"parts":[{"part_index":2,"final":true,"body":"must require explicit consent"}]}
@@ -961,7 +961,7 @@ fn tc_inp_04_t3_resume_rechecks_original_owner_before_readback() {
     assert!(r.is_err() && p.is_empty() && !sent, "{r:?}");
     assert_eq!(fx.captured_prompts().len(), 1);
     change(&text);
-    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 1 FINAL",format!("T3-ACK {group} 1/2"),first["tail"]]},
+    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 1 FINAL",format!("DOTS-ACK {group} 1/2"),first["tail"]]},
         {"parts":[{"part_index":1,"final":true,"body":"restored"}]}]}));
     let (r, p, sent) = run("dots continue");
     assert!(r.is_ok() && sent, "{r:?}");
@@ -985,7 +985,7 @@ fn tc_cont_08_readback_cannot_replace_a_published_prefix() {
     let fx = MultiSessionFixture::new();
     pause(&fx);
     let first = fx.captured_prompts().remove(0);
-    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 1 MORE","forged prefix",first["tail"]]}]}));
+    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 1 MORE","forged prefix",first["tail"]]}]}));
     for _ in 0..2 {
         let (r, p, sent) = fx.run_standalone(SESSION_A, "dots continue", true, false);
         assert!(r.is_err() && p.is_empty() && !sent, "{r:?}");
@@ -1021,7 +1021,7 @@ fn tc_cont_07_raise_byte_limit_recovers_exact_suffix_without_resubmission() {
         let _env = EnvGuard::set(&[("DOTS_ACP_MAX_REPLY_BYTES", Some("64000"))]);
         pause(&fx);
         let first = fx.captured_prompts().remove(0);
-        let latest = json!({"mode":"transcript_readback","rows":[first["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 2 FINAL",suffix.replace('\n',"\r\n"),first["tail"]]});
+        let latest = json!({"mode":"transcript_readback","rows":[first["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 2 FINAL",suffix.replace('\n',"\r\n"),first["tail"]]});
         fx.set_plan(json!({"turns":[latest,latest]}));
         let (r, p, sent) = fx.run_standalone(SESSION_A, "dots continue", true, false);
         assert!(r.is_err() && p.is_empty() && !sent, "{r:?}");
@@ -1165,13 +1165,13 @@ fn tc_cont_08_recover_latches_conflicts_before_another_command() {
         let first = fx.captured_prompts().remove(0);
         let mut rows = vec![
             first["head"].clone(),
-            json!(format!("T3-SESSION {SESSION_A}")),
+            json!(format!("DOTS-SESSION {SESSION_A}")),
         ];
         if bad_header {
-            rows.push(json!("T3-PARENT Naaaaaaaa"));
+            rows.push(json!("DOTS-PARENT Naaaaaaaa"));
         }
         rows.extend([
-            json!("T3-PART 1 FINAL"),
+            json!("DOTS-PART 1 FINAL"),
             json!("altered"),
             first["tail"].clone(),
         ]);
@@ -1243,7 +1243,7 @@ fn tc_cont_04_stale_readback_cannot_adjust_the_new_attempt_numbering() {
             .unwrap()
     };
     assert_eq!(offset(), None);
-    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 1 FINAL","old",first["tail"]]}]}));
+    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[first["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 1 FINAL","old",first["tail"]]}]}));
     let result =
         fx.standalone_engine()
             .transport
@@ -1256,7 +1256,7 @@ fn tc_cont_04_stale_readback_cannot_adjust_the_new_attempt_numbering() {
     assert!(result.is_err(), "{result:?}");
     assert_eq!(current, fx.store.state.read_active());
     assert!(!fx.root.path().join("attempt_counter.txt").exists());
-    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[latest["head"],format!("T3-SESSION {SESSION_A}"),"T3-PART 2 FINAL","latest",latest["tail"]]}]}));
+    fx.set_plan(json!({"turns":[{"mode":"transcript_readback","rows":[latest["head"],format!("DOTS-SESSION {SESSION_A}"),"DOTS-PART 2 FINAL","latest",latest["tail"]]}]}));
     let (r, p, sent) = fx.run_standalone(SESSION_A, "dots recover", true, false);
     assert!(r.is_ok() && !sent, "{r:?}");
     assert!(p[0].body.ends_with("prefix\n\nlatest"));

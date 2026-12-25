@@ -53,8 +53,11 @@ fn segmented_input_is_lossless_and_markdown_aware() {
 fn reject_mixed_drafts_and_swapped_chunk_or_resume_controls() {
     let body = "text";
     let footer = "Dot · idle · ⌃/ to switch · ⌃c to close";
-    for control in ["T3-CONTINUE\nT3-RESUME-PART 2", "T3-INPUT-CHUNK group 1/3"] {
-        let frame=format!("\n\n[{control}\nR12345678\nT3-SESSION {}\nT3-NODE N00000001\nT3-PARENT ROOT\nT3-REPLY-NODE N00000002\nT3-PART <n> <status>\n<body>\nEND111111]","a".repeat(32));
+    for control in [
+        "DOTS-CONTINUE\nDOTS-RESUME-PART 2",
+        "DOTS-INPUT-CHUNK group 1/3",
+    ] {
+        let frame=format!("\n\n[{control}\nR12345678\nDOTS-SESSION {}\nDOTS-NODE N00000001\nDOTS-PARENT ROOT\nDOTS-REPLY-NODE N00000002\nDOTS-PART <n> <status>\n<body>\nEND111111]","a".repeat(32));
         let rows: Vec<String> = format!("{body}{frame}\n{footer}")
             .lines()
             .map(String::from)

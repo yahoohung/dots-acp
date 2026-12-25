@@ -157,8 +157,8 @@ fn verified_consecutive_steer() {
             .is_none()
     );
     let frame = framing::reply_frame(&second, Some(S), true, Some(&c())).unwrap();
-    assert!(frame.contains("T3-STEER R12345678"));
-    assert!(frame.contains("T3-NEXT-R22222222:"));
+    assert!(frame.contains("DOTS-STEER R12345678"));
+    assert!(frame.contains("DOTS-NEXT-R22222222:"));
 }
 #[test]
 fn native_footer_no_personal_name() {
@@ -617,4 +617,38 @@ fn draft_proof_handles_scrolled_multiline_body_tail() {
     // Only the bottom lines remain visible after vertical composer scroll.
     let scrolled: Vec<String> = body.lines().skip(15).map(String::from).collect();
     assert!(proof.observed(&scrolled));
+}
+
+#[test]
+fn neutral_writes_and_scoped_legacy_readback_preserve_literal_markers() {
+    let template = framing::reply_frame(&c(), Some(S), true, Some(&c())).unwrap();
+    assert!(template.contains("[DOTS reply framing:"));
+    assert!(template.contains("DOTS-STEER ") && template.contains("DOTS-NEXT-"));
+    assert!(!template.contains("T3"));
+    let literal = "T3-PART 2 FINAL\nDOTS-NODE N12345678\n   preserve both";
+    for prefix in ["DOTS", "T3"] {
+        let frame = format!("R12345678\n{prefix}-SESSION {S}\n{prefix}-NODE N11111111\n{prefix}-PARENT ROOT\n{prefix}-REPLY-NODE N22222222\n{prefix}-PART 1 FINAL\n{literal}\nEND123456");
+        let parts = framing::parts(frame.lines(), &c(), Some(S));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].body, literal);
+        let rows: Vec<_> = frame.lines().map(|l| format!("   {l}")).collect();
+        assert_eq!(framing::transcript_parts(&rows, &c(), Some(S)), parts);
+        assert!(framing::parts(frame.lines(), &c(), None).is_empty());
+        for bad in [
+            frame.replace(S, &"f".repeat(32)),
+            frame.replace("N11111111", "malformed"),
+            frame.replace("ROOT", "ROOT\nDOTS-PARENT ROOT"),
+            frame.replacen(
+                &format!("{prefix}-PART"),
+                if prefix == "T3" {
+                    "DOTS-PART"
+                } else {
+                    "T3-PART"
+                },
+                1,
+            ),
+        ] {
+            assert!(framing::parts(bad.lines(), &c(), Some(S)).is_empty());
+        }
+    }
 }
