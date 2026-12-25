@@ -3,13 +3,23 @@
   Dots — ChatGPT Dots ACP Adapter
 </h1>
 
+**Use ChatGPT Dots for code reviews and save your Codex allowance.** Paste a diff or a failing test into your editor’s chat and ask your dot to review it or suggest a fix.
+
+> “Work your dot takes on doesn’t currently draw down from your shared ChatGPT and Codex allowance.”
+>
+> — [OpenAI Help Center · Understanding ChatGPT and Codex shared usage limits](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)
+
+If your dot starts a separate ChatGPT or Codex task, **that task counts**. This can happen when you ask it to work on local files. [How usage limits work](#usage-limits)
+
 **Use ChatGPT Dots as a coding agent in [VS Code](#vs-code), [T3 Code](#t3-code), [Zed](#zed), [JetBrains IDEs](#jetbrains-ides) and [other ACP-compatible clients](#other-acp-clients).**
 
-Ask your dot to fix a failing test, review a diff or edit files without leaving your editor.
+## Before you start
 
-[Install Dots on your Mac](#install) and [add it to your editor](#connect-a-client) as a local agent. Use your existing ChatGPT sign-in. You don’t need an OpenAI API key or T3 Code.
+1. **A ChatGPT subscription with Dots access.** Open [Dots](https://chatgpt.com/dots) and set up your dot. Plus and Pro include Dots for eligible users. Availability depends on your account, region and workspace. [Check eligibility](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot)
+2. **A Mac running macOS 14 or later.** Install [ChatGPT for Mac](https://chatgpt.com/download/) in Applications, sign in and stay online. You need a version that includes the native Dot CLI. Apple silicon (M1 or later) and Intel builds are available. [OpenAI ends Intel Mac support on January 15, 2027](https://help.openai.com/en/articles/9275200-downloading-the-chatgpt-macos-app).
+3. **Optional access to your Mac.** You can ask about code you paste into chat without giving your dot control of your Mac. To work with local files or click and type in apps, [set up the access you need](#let-your-dot-use-your-mac).
 
-We’ve submitted Dots to the [ACP Registry](https://agentclientprotocol.com/get-started/registry). **You can use it now without waiting for the listing.**
+[Install Dots](#install) and [add it to your editor](#connect-a-client) as a local agent. No OpenAI API key or T3 Code installation required. We’ve submitted Dots to the [ACP Registry](https://agentclientprotocol.com/get-started/registry). **You can use it now without waiting for the listing.**
 
 <p align="center">
   <a href="https://github.com/yahoohung/dots-acp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yahoohung/dots-acp"></a>
@@ -20,12 +30,6 @@ We’ve submitted Dots to the [ACP Registry](https://agentclientprotocol.com/get
 </p>
 
 **[Install v0.6.1](#install)** · [Connect your client](#connect-a-client) · [FAQ](#frequently-asked-questions) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Run the tests](#acceptance-test-suite)
-
-**Reached your Codex limit?** Your dot may still be able to help. [See how shared usage limits work](#usage-limits).
-
-## Before you start
-
-You’ll need [ChatGPT for Mac](https://openai.com/chatgpt/download/) in Applications, an account with Dots access, and an internet connection. Make sure your copy of ChatGPT includes the native Dot CLI.
 
 Dots is a standalone, open-source [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) adapter for macOS. It runs locally and sends your messages to ChatGPT through the native Dot CLI. It’s independent of OpenAI. [See what stays on your Mac](#sessions-and-privacy).
 
@@ -53,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/yahoohung/dots-acp/v0.6.1/install.s
 
 Verify the archive against the checksums, extract `dots-acp`, and move it to `~/.local/bin` to use the commands below. The prebuilt adapter requires no Node.js, Python, or Homebrew.
 
-The Intel build was tested under Rosetta on Apple silicon. It still needs a compatible ChatGPT app. [OpenAI lists January 15, 2027, as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-using-the-chatgpt-macos-app).
+The Intel build was tested under Rosetta on Apple silicon. It still needs a compatible ChatGPT app. [OpenAI lists January 15, 2027, as the end of Intel Mac support](https://help.openai.com/en/articles/9275200-downloading-the-chatgpt-macos-app).
 
 </details>
 
@@ -196,6 +200,28 @@ Select **Dots**, open a conversation, and send this short message.
 
 If you see the reply in that conversation, your client can reach Dots. Next, try pasting a failing test or sharing a screenshot. If you don’t get a reply, [check your setup](#troubleshooting).
 
+## Let your dot use your Mac
+
+### Access local files and tools
+
+Your dot has its own cloud computer. To [connect your Mac](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot), open the ChatGPT desktop app on that Mac.
+
+1. Open your dot’s profile and go to **Computers → Your computer**.
+2. Select **Allow access**, review the permissions and confirm **Allow access**.
+3. Keep your Mac online and ChatGPT open. Choose **Revoke access** in the same place to disconnect it.
+
+This gives your dot access to the Mac from its other messaging channels too. OpenAI says local work runs in separate tasks shown in the sidebar. This adapter asks your dot to stop if it needs to start a separate ChatGPT or Codex task, so a local edit may stop at a suggested fix. [Check what counts toward your allowance](#usage-limits).
+
+### Click, type or test an app on screen
+
+Use [Computer Use](https://learn.chatgpt.com/docs/computer-use) when a task needs the graphical interface, for example to reproduce a bug by clicking through a form. File access alone doesn’t require these screen controls.
+
+1. In the ChatGPT desktop app, open **Settings → Computer use → Control → Any App**. Choose **Install** if prompted, then turn it on. If you see a **Computer Use** plugin page instead, follow its setup prompts.
+2. When prompted, open **System Settings → Privacy & Security** on your Mac. Allow **Screen Recording** so ChatGPT can see the app and **Accessibility** so it can click and type. Look for **Codex Computer Use** in the permissions list.
+3. Review ChatGPT’s request to control the specific app. If **Any App** is missing, check the individual app controls and your workspace policy.
+
+These permissions apply to ChatGPT’s Computer Use feature. You don’t need to grant them to `dots-acp`. A separate ChatGPT or Codex task still [counts toward your shared allowance](#usage-limits).
+
 ## Recover a reply
 
 If your client disconnects or reports unconfirmed delivery, reopen the **original conversation** in your ACP client. Send the following line as a chat message.
@@ -224,15 +250,14 @@ Input splitting and automatic continuation are off by default. Both can send ext
 
 ## Usage limits
 
-**Your Codex limit might not be your Dots limit.** [OpenAI’s guidance for Plus, Pro, and Business](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) explains the distinction.
+[OpenAI’s guidance for Plus, Pro and Business](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) distinguishes work your dot handles itself from tasks it starts in ChatGPT or Codex.
 
-When your dot handles a request itself, it currently uses none of your shared ChatGPT and Codex allowance. If your dot starts a separate ChatGPT or Codex task, **that task counts**, even for a small edit like this one.
-
-> In `notes.txt`, change the meeting time to 3 pm. Leave everything else as it is.
+- **“Review this diff and suggest a fix.”** If your dot answers directly from the diff you paste, that work currently leaves your shared allowance unchanged.
+- **“Apply the fix in my project and run the tests.”** If your dot starts a separate ChatGPT or Codex task to do that, the task counts toward your shared allowance.
 
 The adapter asks your dot to handle the work itself. If that would require a separate ChatGPT or Codex task, it asks your dot to stop and explain why. The adapter adds this instruction to every request, including input fragments and continuations. You don’t have to type it.
 
-The instruction gives your dot no additional file access. The adapter can’t enforce how your dot makes the edit, and the changed file alone can’t tell you whether the task counted toward your allowance.
+This instruction grants no extra file access. The adapter can’t enforce how your dot handles a task or verify what it cost. Dots can also have its own usage limits.
 
 Check **Settings → Usage** in ChatGPT for your shared allowance and reset time. The native CLI doesn’t reliably report a separate Dots balance. Enterprise workspaces have [separate billing guidance](https://help.openai.com/en/articles/20001641-pricing-and-billing-for-dots-in-chatgpt-enterprise).
 
