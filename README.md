@@ -3,7 +3,7 @@
   Dots — ChatGPT Dots ACP Adapter
 </h1>
 
-**Keep coding with ChatGPT Dots. Save your Codex allowance.**
+**Hit your Codex usage limit? Keep building with ChatGPT Dots.**
 
 Write code, build apps, fix bugs, run tests, review changes, automate tasks and more.
 
