@@ -3,13 +3,13 @@
   Dots — ChatGPT Dots ACP Adapter
 </h1>
 
-**Use ChatGPT Dots in [VS Code](#vs-code), [T3 Code](#t3-code), [Zed](#zed), [JetBrains IDEs](#jetbrains-ides) and [other ACP clients](#other-acp-clients).**
+**Use ChatGPT Dots as a coding agent in [VS Code](#vs-code), [T3 Code](#t3-code), [Zed](#zed), [JetBrains IDEs](#jetbrains-ides) and [other ACP-compatible clients](#other-acp-clients).**
 
-Dots is an open-source, standalone [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) adapter for macOS. It connects your editor to the native Dot CLI through your existing ChatGPT sign-in. Ask your dot to fix a failing test, review a diff or edit local files.
+Ask your dot to fix a failing test, review a diff or edit files without leaving your editor.
 
-- **ACP v1 over stdio** by default, with an optional [ACP v2 preview](#acp-v2-preview).
-- **No OpenAI API key or T3 Code installation required.** The prebuilt adapter runs without Rust, Python or Node.js.
-- **Submitted to the [ACP Registry](https://agentclientprotocol.com/get-started/registry).** [Install Dots today](#install) and add it as a local command without waiting for the listing.
+[Install Dots on your Mac](#install) and [add it to your editor](#connect-a-client) as a local agent. Use your existing ChatGPT sign-in. You don’t need an OpenAI API key or T3 Code.
+
+We’ve submitted Dots to the [ACP Registry](https://agentclientprotocol.com/get-started/registry). **You can use it now without waiting for the listing.**
 
 <p align="center">
   <a href="https://github.com/yahoohung/dots-acp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yahoohung/dots-acp"></a>
@@ -27,9 +27,9 @@ Dots is an open-source, standalone [Agent Client Protocol (ACP)](https://agentcl
 
 You’ll need [ChatGPT for Mac](https://openai.com/chatgpt/download/) in Applications, an account with Dots access, and an internet connection. Make sure your copy of ChatGPT includes the native Dot CLI.
 
-The prebuilt adapter requires no Rust installation.
+Dots is a standalone, open-source [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) adapter for macOS. It runs locally and sends your messages to ChatGPT through the native Dot CLI. It’s independent of OpenAI. [See what stays on your Mac](#sessions-and-privacy).
 
-`dots-acp` is an independent [Agent Client Protocol](https://agentclientprotocol.com/) adapter, unaffiliated with OpenAI. It runs on your Mac and sends your messages to ChatGPT through the native CLI. [What stays on your Mac?](#sessions-and-privacy)
+The prebuilt adapter runs without Rust, Python or Node.js. It uses ACP v1 over stdio by default. You can also [try the ACP v2 preview](#acp-v2-preview).
 
 **Working with long logs?** [Split long inputs and continue partial replies](#long-messages-and-conversation-links).
 
@@ -59,9 +59,9 @@ The Intel build was tested under Rosetta on Apple silicon. It still needs a comp
 
 ## Connect a client
 
-Dots runs independently of the ACP Registry and T3 Code. In your client, look for **Local ACP command**, **Custom Agent**, or **External Agent**. Clients limited to registry entries need a manual command option or an ACP extension. An MCP server setting alone won’t work.
+Look for **Local ACP command**, **Custom Agent** or **External Agent** in your editor’s ACP settings. If your editor only lists registry agents, use an ACP extension that accepts local commands. MCP settings won’t work here.
 
-If you use a remote workspace, check where the client starts agent processes. The executable, ChatGPT app, and sign-in must be available on that Mac. A Linux container can’t run the macOS binary.
+**Using a remote workspace?** Install Dots and sign in on the Mac that launches the agent. A Linux container can’t run the macOS binary.
 
 ### 1. Check your sign-in
 
@@ -104,7 +104,7 @@ printf '%s\n' "$HOME/.local/bin/dots-acp"
 
 Choose your client below. In each JSON example, replace `/absolute/path/to/dots-acp` with the path you copied. If the settings object already exists, add just the `Dots` entry alongside your other agents.
 
-These instructions follow the linked client documentation. The [adapter tests](#supported-features) cover the protocol. Use [the first message](#3-try-a-message) to verify delivery in your editor.
+After setup, [send a test message](#3-try-a-message) to check that your editor can reach your dot. The [protocol tests](#supported-features) don’t verify each editor.
 
 #### T3 Code
 
@@ -216,8 +216,6 @@ Canceling stops updates in your client. Dots may still finish the work, so repea
 
 ## Long messages and conversation links
 
-Here are three ways to keep your place when working with long logs or switching between conversations.
-
 - **Send a long log.** With input splitting enabled, the adapter waits for confirmation of each intermediate piece before sending the next.
 - **Continue a partial reply.** Try `dots recover` first. If the reply is paused, send `dots continue` in the same conversation. You can also set a limit on automatic continuations.
 - **Follow a conversation.** A client can use `nodeId` and `parentNodeId` to match a reply to its prompt, even when you switch between chats.
@@ -228,7 +226,7 @@ Input splitting and automatic continuation are off by default. Both can send ext
 
 **Your Codex limit might not be your Dots limit.** [OpenAI’s guidance for Plus, Pro, and Business](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) explains the distinction.
 
-Work your dot handles directly currently leaves the shared allowance unchanged. If your dot starts a separate ChatGPT or Codex task, **that task counts**. This distinction matters even for a small edit like this one.
+When your dot handles a request itself, it currently uses none of your shared ChatGPT and Codex allowance. If your dot starts a separate ChatGPT or Codex task, **that task counts**, even for a small edit like this one.
 
 > In `notes.txt`, change the meeting time to 3 pm. Leave everything else as it is.
 
@@ -304,7 +302,7 @@ No. Dots uses your native ChatGPT sign-in. Your account needs Dots access. [Chec
 
 ### Does work by my dot use my Codex allowance?
 
-According to [OpenAI’s guidance](#usage-limits), work your dot handles directly currently leaves the shared ChatGPT and Codex allowance unchanged. Separate ChatGPT or Codex tasks it starts can count toward that allowance.
+Your dot can currently work on a request itself without using your shared allowance. If it starts a separate ChatGPT or Codex task, that task counts. [See how usage limits work](#usage-limits).
 
 ### Which editors can connect to ChatGPT Dots?
 
