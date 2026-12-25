@@ -108,13 +108,34 @@ fn state_update(state: ResumeState) -> s::StateUpdate {
 fn snapshot(state: ResumeState) -> Update {
     Update::StateUpdate(state_update(state))
 }
-fn message(user: bool, id: &str, content: Value) -> Result<Update> {
+// ACP-META-204 reserves unprefixed keys for the protocol.
+const DOTS_META: &str = "io.github.yahoohung/dotsCli";
+
+fn message(history: &History, user: bool, id: &str, content: Value) -> Result<Update> {
+    linked_message(user, id, content, history.link(id).map_err(storage)?)
+}
+fn linked_message(user: bool, id: &str, content: Value, link: Option<Value>) -> Result<Update> {
     let blocks: Vec<s::ContentBlock> = serde_json::from_value(content).map_err(storage)?;
     let id = s::MessageId::new(id.to_owned());
+    let meta = link.map(|link| {
+        let mut meta = s::Meta::new();
+        meta.insert(DOTS_META.into(), link);
+        meta
+    });
     Ok(if user {
-        Update::UserMessage(s::UserMessage::new(id).content(blocks))
+        let m = s::UserMessage::new(id).content(blocks);
+        Update::UserMessage(if let Some(meta) = meta {
+            m.meta(meta)
+        } else {
+            m
+        })
     } else {
-        Update::AgentMessage(s::AgentMessage::new(id).content(blocks))
+        let m = s::AgentMessage::new(id).content(blocks);
+        Update::AgentMessage(if let Some(meta) = meta {
+            m.meta(meta)
+        } else {
+            m
+        })
     })
 }
 fn setup(
@@ -299,6 +320,8 @@ async fn invoke_v2_mcp(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_v2_turn(
+    history: &History,
+    input_id: &str,
     wire: &Wire,
     sid: &s::SessionId,
     cwd: PathBuf,
@@ -312,7 +335,8 @@ async fn run_v2_turn(
 ) -> std::result::Result<String, String> {
     let mut prompt = prompt::extract(&content).map_err(str::to_owned)?;
     let tools = peers.lock().unwrap().catalog();
-    let use_tools = !tools.is_empty() && !prompt.text.trim().eq_ignore_ascii_case("dots recover");
+    let recovery = prompt.text.trim().eq_ignore_ascii_case("dots recover");
+    let use_tools = !tools.is_empty() && !crate::continuity::control(&prompt.text);
     for round in 0..=8 {
         if stop.load(Ordering::Acquire) {
             return Err("Cancelled".into());
@@ -332,6 +356,11 @@ async fn run_v2_turn(
         let task_stop = stop.clone();
         let task_sent = dispatched.clone();
         let task_marker = marker.clone();
+        let task_history = history.clone();
+        let task_id = input_id.to_owned();
+        let task_wire = wire.clone();
+        let nodes = history.nodes(input_id)?;
+        let prefix = history.prefix(&sid.0, input_id)?;
         let round_out = tokio::task::spawn_blocking(move || {
             let mut fragments = Vec::new();
             let mut call: Option<Value> = None;
@@ -339,7 +368,7 @@ async fn run_v2_turn(
             if task_stop.load(Ordering::Acquire) {
                 return Err("Cancelled".to_string());
             }
-            task_backend.execute(
+            task_backend.execute_linked(
                 Execution {
                     session: &task_sid.0,
                     cwd: &task_cwd,
@@ -349,6 +378,7 @@ async fn run_v2_turn(
                     cancel: &task_stop,
                     dispatch: &task_sent,
                 },
+                Some(&nodes),
                 &mut |part| {
                     if failure.is_some() {
                         return;
@@ -374,7 +404,23 @@ async fn run_v2_turn(
                             Some("Unusable or recovered MCP request. No tool was run.".into());
                         return;
                     }
+                    if fragments.is_empty() && !prefix.is_empty() {
+                        fragments.push(prefix.clone());
+                    }
                     fragments.push(part.body);
+                    if !part.final_part {
+                        let content = json!([{"type":"text","text":fragments.join("\n\n")}]);
+                        let save = task_history
+                            .store_reply(&task_sid.0, &task_id, &content, false)
+                            .and_then(|id| {
+                                message(&task_history, false, &id, content)
+                                    .and_then(|event| update(&task_wire, &task_sid, event))
+                                    .map_err(|_| "Cannot publish partial ACP reply".to_string())
+                            });
+                        if let Err(e) = save {
+                            failure = Some(e)
+                        }
+                    }
                 },
             )?;
             if let Some(err) = failure {
@@ -388,6 +434,11 @@ async fn run_v2_turn(
         let Some(spec) = call else {
             if fragments.is_empty() {
                 return Err("No confirmed response".into());
+            }
+            if recovery {
+                if let Some(saved) = backend.saved_reply(&sid.0)? {
+                    history.reconcile(&sid.0, &saved)?;
+                }
             }
             return Ok(fragments.join("\n\n"));
         };
@@ -683,12 +734,17 @@ impl Runtime {
                 sessions.insert(sid.clone(), self.bind(sid, &cwd, peers)?);
             }
             let session = &sessions[sid];
+            if session.cancel.is_none() {
+                if let Some(saved) = self.backend.saved_reply(&sid.0).map_err(storage)? {
+                    self.history.reconcile(&sid.0, &saved).map_err(storage)?;
+                }
+            }
             let (state, events) = self.history.resume(&sid.0, replay).map_err(storage)?;
             for event in events {
                 update(
                     w,
                     sid,
-                    message(event.role == "user", &event.id, event.content)?,
+                    linked_message(event.role == "user", &event.id, event.content, event.link)?,
                 )?;
             }
             if replay {
@@ -776,10 +832,19 @@ impl Runtime {
                 }
                 continue;
             }
-            let input = match self
-                .history
-                .start(&sid.0, held.key.as_deref(), &held.content)
+            let resume = if prompt::extract(&held.content)
+                .is_ok_and(|p| p.text.trim().eq_ignore_ascii_case("dots continue"))
             {
+                self.backend.paused_nodes(&sid.0).map_err(storage)?
+            } else {
+                None
+            };
+            let input = match self.history.start(
+                &sid.0,
+                held.key.as_deref(),
+                &held.content,
+                resume.as_ref(),
+            ) {
                 Ok(input) => input,
                 Err(e) => {
                     for r in held.replies {
@@ -797,7 +862,11 @@ impl Runtime {
             for r in held.replies {
                 r.respond(s::PromptResponse::new(s::MessageId::new(id.clone())))?;
             }
-            update(w, sid, message(true, &id, input.content.clone())?)?;
+            update(
+                w,
+                sid,
+                message(&self.history, true, &id, input.content.clone())?,
+            )?;
             update(w, sid, snapshot(ResumeState::Running))?;
             let rt = self.clone();
             let wire = w.clone();
@@ -809,6 +878,8 @@ impl Runtime {
             let dispatched = Arc::new(AtomicBool::new(false));
             return w.spawn(async move {
                 let result = run_v2_turn(
+                    &rt.history,
+                    &id,
                     &wire,
                     &sid,
                     cwd,
@@ -851,7 +922,7 @@ impl Runtime {
                 let content = json!([{"type":"text","text":text}]);
                 match self.history.finish_confirmed(&sid.0, id, &content) {
                     Ok(agent_id) => {
-                        update(w, sid, message(false, &agent_id, content)?)?;
+                        update(w, sid, message(&self.history, false, &agent_id, content)?)?;
                         s::StopReason::EndTurn
                     }
                     Err(_) => {
@@ -883,7 +954,7 @@ impl Runtime {
         if uncertain {
             let mut meta = s::Meta::new();
             meta.insert(
-                "dotsCli".into(),
+                DOTS_META.into(),
                 json!({"scope":"local","delivery":"unconfirmed","retrySafe":false}),
             );
             state = state.meta(meta);

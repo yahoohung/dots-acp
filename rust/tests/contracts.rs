@@ -75,8 +75,72 @@ fn native_frame_scoping_and_order() {
     assert!(framing::paste_packet("你好\nhello\t").is_ok());
 }
 #[test]
+fn malformed_reply_cannot_finish_a_scoped_turn() {
+    let mut capture = Capture::default();
+    for bad in [
+        "T3-PART 1 FINAL\n   ",
+        "T3-PART 1 DONE\nwrong status",
+        "unframed text",
+    ] {
+        let frame = format!("R12345678\nT3-SESSION {S}\n{bad}\nEND123456");
+        let parts = framing::parts(frame.lines(), &c(), Some(S));
+        assert!(parts.is_empty(), "{bad}");
+        assert!(capture.consume(parts).unwrap().is_empty());
+        assert!(!capture.done());
+    }
+    let valid = format!("R12345678\nT3-SESSION {S}\nT3-PART 1 FINAL\ncorrect\nEND123456");
+    let accepted = capture
+        .consume(framing::parts(valid.lines(), &c(), Some(S)))
+        .unwrap();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].body, "correct");
+    assert!(capture.done());
+}
+
+#[test]
+fn continuation_and_recovery_reject_images_in_either_position() {
+    let image = json!({"type":"image","mimeType":"image/jpeg","data":"/9j/2Q=="});
+    for command in ["dots continue", "  DOTS RECOVER\n"] {
+        let text = json!({"type":"text","text":command});
+        for parts in [json!([text, image]), json!([image, text])] {
+            assert_eq!(
+                prompt::extract(&parts).unwrap_err(),
+                "Recovery and continuation require text alone. Nothing was sent."
+            );
+        }
+    }
+    let ordinary = json!([image, {"type":"text","text":"Explain dots continue"}]);
+    let p = prompt::extract(&ordinary).unwrap();
+    assert_eq!(p.text, "[Attached image #1]\nExplain dots continue");
+    assert_eq!(p.images[0].bytes, b"\xff\xd8\xff\xd9");
+}
+
+#[test]
+fn unsupported_prompt_blocks_never_degrade_to_text_only() {
+    let text = json!({"type":"text","text":"Review this"});
+    for block in [
+        json!({"type":"audio","mimeType":"audio/wav","data":"AAAA"}),
+        json!({"type":"resource","resource":{"uri":"file:///sample","blob":"AAAA","text":"partial"}}),
+        json!({"type":"resource","resource":{"uri":"file:///sample","mimeType":"text/plain"}}),
+    ] {
+        let error = prompt::extract(&json!([text, block])).unwrap_err();
+        assert!(error.ends_with("nothing was sent."), "{error}");
+    }
+    let image_only = json!([{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]);
+    assert_eq!(
+        prompt::extract(&image_only).unwrap_err(),
+        "Dots CLI requires supported text blocks."
+    );
+}
+
+#[test]
 fn verified_consecutive_steer() {
     let first = c();
+    assert_eq!(
+        framing::resolve_steer(Some(&first), &[], None, false),
+        Some(first.clone())
+    );
+    assert_eq!(framing::resolve_steer(Some(&first), &[], None, true), None);
     let second = Correlation::new("R22222222", "END222222").unwrap();
     let other = Correlation::new("R33333333", "END333333").unwrap();
     assert_eq!(

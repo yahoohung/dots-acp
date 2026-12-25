@@ -1,4 +1,4 @@
-# ACP v2 opt-in dual-protocol support (v0.5.1)
+# ACP v2 opt-in dual-protocol support (v0.6.0)
 
 The standalone macOS executable defaults to **stable ACP v1** over stdio.
 Passing **`--experimental-acp-v2`** enables automatic **ACP v1**
@@ -75,6 +75,14 @@ cannot be combined with `--experimental-acp-v2` or `--acp-v2`.
   clients advertising `capabilities.auth.terminal`. A signed-out profile cannot
   create, list, rename, delete, or resume a session.
 
+## Message links
+
+In v0.6.0, the v2 preview exposes `nodeId` and `parentNodeId` under
+`params.update._meta["io.github.yahoohung/dotsCli"]`. Clients can group
+reply parts by node and trace a message to its parent within the same
+session. The first parent is `null`. Older messages may lack this metadata.
+These links do not isolate memory in the native Dot room.
+
 ## Verification
 
 From `rust/` with the pinned TCK and `llvm-tools` installed:
@@ -91,7 +99,7 @@ acp-tck --protocol-version 2 --timeout 15 \
   --cancel-prompt 'TCK synthetic slow cancellation marker' -- "$fixture" --experimental-acp-v2
 ```
 
-The `0.5.1` fixture achieved (default command for v1; `--experimental-acp-v2`
+The `0.6.0` fixture achieved (default command for v1; `--experimental-acp-v2`
 for dual-protocol v2):
 
 - **ACP v1**: 41/41 mandatory PASS, 8 capability PASS (`embeddedContext` +
@@ -104,10 +112,10 @@ for dual-protocol v2):
   `session/unarchive` 6/6, `session/status` 1/1, `session/set_title` 4/4,
   `session/delete` 4/4, `auth/status` 2/2, `embeddedContext` 1/1,
   `ACP-MCP-203`, cross-restart idempotency `ACP-PROMPT-218`),
-  **38 advisory PASS** (including `ACP-MCP-201`/`204`/`205` and
+  **39 advisory PASS** (including `ACP-MCP-201`/`204`/`205` and
   `ACP-SESSION-006`), 5 informational PASS, **0 failures** (`conformant: true`).
-- **LLVM source-based coverage**: ACP v1 = **95.21%** (>= 95%), ACP v2 =
-  **95.15%** (>= 95%).
+- **LLVM source-based coverage**: ACP v1 = **95.31%** (>= 95%), ACP v2 =
+  **95.39%** (>= 95%).
 
 The TCK runs against an isolated fixture. The signed macOS binaries were checked separately for protocol negotiation. These checks do not establish live ACP v2 execution against the native service.
 

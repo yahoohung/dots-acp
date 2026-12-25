@@ -331,7 +331,8 @@ pub(crate) fn coherent_draft(
     if bounded.is_none() {
         // Only a separate frame paste may contribute a packet separator.
         return text == expected
-            || (n + frame.chars().count() > NATIVE_LARGE_PASTE_CHARS
+            || ((n + frame.chars().count() > NATIVE_LARGE_PASTE_CHARS
+                || frame.contains("T3-INPUT-CHUNK "))
                 && text.strip_suffix('\n') == Some(expected));
     }
     matches_editor_lines(text, expected, images)

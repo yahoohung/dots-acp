@@ -600,8 +600,14 @@ fn v2_close_while_running_backend_errors_uncertain_delivery_and_shutdown() {
     let idle = h.wait_idle();
     let final_update = &idle.last().unwrap()["params"]["update"];
     assert_eq!(final_update["stopReason"], "error");
-    assert_eq!(final_update["_meta"]["dotsCli"]["delivery"], "unconfirmed");
-    assert_eq!(final_update["_meta"]["dotsCli"]["retrySafe"], false);
+    assert_eq!(
+        final_update["_meta"]["io.github.yahoohung/dotsCli"]["delivery"],
+        "unconfirmed"
+    );
+    assert_eq!(
+        final_update["_meta"]["io.github.yahoohung/dotsCli"]["retrySafe"],
+        false
+    );
 
     // Resume now reports state == "unknown".
     h.send(json!({"jsonrpc":"2.0","id":13,"method":"session/resume","params":{"sessionId":sid,"cwd":dir.path()}}));
@@ -1030,8 +1036,14 @@ fn v2_review_fixes_auth_on_prompt_title_controls_and_complete_db_fault() {
     let final_update = &idle.last().unwrap()["params"]["update"];
     assert_eq!(final_update["stopReason"], "error");
     assert_eq!(final_update["error"]["code"], -32603);
-    assert_eq!(final_update["_meta"]["dotsCli"]["delivery"], "unconfirmed");
-    assert_eq!(final_update["_meta"]["dotsCli"]["retrySafe"], false);
+    assert_eq!(
+        final_update["_meta"]["io.github.yahoohung/dotsCli"]["delivery"],
+        "unconfirmed"
+    );
+    assert_eq!(
+        final_update["_meta"]["io.github.yahoohung/dotsCli"]["retrySafe"],
+        false
+    );
     // Connection remains responsive after storage error.
     h_db.send(
         json!({"jsonrpc":"2.0","id":4,"method":"session/close","params":{"sessionId":sid_db}}),

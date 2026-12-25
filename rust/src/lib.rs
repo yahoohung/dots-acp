@@ -1,6 +1,7 @@
 //! Transport-independent ACP contracts and native Dot adapter components.
 mod attachments;
 pub mod auth;
+pub mod continuity;
 pub mod doctor;
 pub mod engine;
 pub mod framing;
@@ -46,6 +47,16 @@ mod tests {
         assert_eq!(ADAPTER_DISPLAY_NAME, "Dots");
         assert_ne!(ADAPTER_DISPLAY_NAME, "Dots ACP");
         assert!(!env!("CARGO_PKG_VERSION").is_empty());
-        assert_eq!(RELEASE_STATUS, "stable");
+        assert_eq!(
+            RELEASE_STATUS == "candidate",
+            env!("CARGO_PKG_VERSION")
+                .split('+')
+                .next()
+                .unwrap()
+                .contains('-')
+        );
     }
 }
+
+#[cfg(test)]
+mod continuity_tests;

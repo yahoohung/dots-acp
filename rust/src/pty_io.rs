@@ -13,7 +13,9 @@ use std::{
 };
 
 const TICK: Duration = Duration::from_millis(100);
-const WRITE_BUDGET: Duration = Duration::from_secs(15);
+pub(crate) fn write_budget(bytes: usize) -> Duration {
+    Duration::from_secs(15 + (bytes / 16_384).min(45) as u64)
+}
 const ROWS: u16 = 180;
 pub(crate) const COLS: u16 = 768;
 const HISTORY: usize = 640;
@@ -23,6 +25,7 @@ pub struct PtyIo {
     fd: RawFd,
     screen: vt100::Parser,
     pub(crate) entry: EntryRetry,
+    pub(crate) deadline: Option<Instant>,
 }
 
 impl PtyIo {
@@ -40,6 +43,7 @@ impl PtyIo {
             _master: master,
             fd,
             entry: EntryRetry::Disabled,
+            deadline: None,
             screen: vt100::Parser::new(ROWS, COLS, HISTORY),
         })
     }
@@ -55,6 +59,10 @@ impl PtyIo {
     fn poll(&self, wanted: i16, deadline: Instant, cancel: &AtomicBool) -> io::Result<i16> {
         loop {
             Self::check(cancel)?;
+            if self.deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let deadline = self.deadline.map_or(deadline, |end| end.min(deadline));
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Ok(0);
@@ -136,7 +144,7 @@ impl PtyIo {
     }
 
     pub fn write(&mut self, mut data: &[u8], cancel: &AtomicBool) -> io::Result<()> {
-        let deadline = Instant::now() + WRITE_BUDGET;
+        let deadline = Instant::now() + write_budget(data.len());
         while !data.is_empty() {
             let events = self.poll(libc::POLLIN | libc::POLLOUT, deadline, cancel)?;
             if events == 0 {
@@ -202,8 +210,16 @@ impl PtyIo {
     pub fn rows(&self) -> Vec<String> {
         self.screen.screen().rows(0, COLS).collect()
     }
+    pub(crate) fn draft_rows(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut wrapped = false;
+        append_rows(&mut rows, &mut wrapped, self.screen.screen(), ROWS as usize);
+        rows
+    }
     pub fn history_rows(&mut self) -> Vec<String> {
-        let mut history = Vec::new();
+        // Join only explicit VT soft wraps, also across scrollback page boundaries.
+        let mut history: Vec<String> = Vec::new();
+        let mut wrapped = false;
         let mut offset = HISTORY;
         while offset > 0 {
             self.screen.screen_mut().set_scrollback(offset);
@@ -212,11 +228,32 @@ impl PtyIo {
                 break;
             }
             let count = actual.min(ROWS as usize);
-            history.extend(self.screen.screen().rows(0, COLS).take(count));
+            append_rows(&mut history, &mut wrapped, self.screen.screen(), count);
             offset = actual.saturating_sub(count);
         }
         self.screen.screen_mut().set_scrollback(0);
-        history.extend(self.rows());
+        append_rows(
+            &mut history,
+            &mut wrapped,
+            self.screen.screen(),
+            ROWS as usize,
+        );
         history
+    }
+}
+
+fn append_rows(
+    history: &mut Vec<String>,
+    wrapped: &mut bool,
+    screen: &vt100::Screen,
+    count: usize,
+) {
+    for (i, row) in screen.rows(0, COLS).take(count).enumerate() {
+        if let Some(previous) = history.last_mut().filter(|_| *wrapped) {
+            previous.push_str(&row);
+        } else {
+            history.push(row);
+        }
+        *wrapped = screen.row_wrapped(i as u16);
     }
 }

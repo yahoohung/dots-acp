@@ -1,6 +1,7 @@
 //! Session-scoped reply framing and monotonic multipart capture.
 
-pub const MAX_REPLY_BYTES: usize = 64_000;
+/// Default combined UTF-8 reply budget, including paragraph separators.
+pub const MAX_REPLY_BYTES: usize = 262_144;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Correlation {
@@ -40,7 +41,7 @@ pub fn valid_session(value: &str) -> bool {
     hex(value, 32)
 }
 
-pub fn paste_packet(message: &str) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn validate_text(message: &str) -> Result<(), &'static str> {
     if message.trim().is_empty()
         || message
             .chars()
@@ -48,6 +49,10 @@ pub fn paste_packet(message: &str) -> Result<Vec<u8>, &'static str> {
     {
         return Err("invalid terminal text");
     }
+    Ok(())
+}
+pub fn paste_packet(message: &str) -> Result<Vec<u8>, &'static str> {
+    validate_text(message)?;
     let mut packet = b"\x1b[200~".to_vec();
     packet.extend_from_slice(message.as_bytes());
     packet.extend_from_slice(b"\x1b[201~");
@@ -74,6 +79,9 @@ pub fn reply_frame(
     if suggest {
         frame.push_str(&format!(" Optional in FINAL only, blank line before last body line: T3-NEXT-{}: <short user-language next-message draft; display only>. Omit if unclear.",c.head));
     }
+    // Keep this in the native envelope, outside the ACP message, chunk
+    // checksums and replay history. A stored fragment still only gets an ACK.
+    frame.push_str("\nDo the work yourself in Dots, including local file edits. Do not start ChatGPT or Codex tasks. If blocked, stop and explain.");
     frame.push(']');
     Ok(frame)
 }
@@ -132,11 +140,68 @@ fn decode_body(body: &str, session: Option<&str>) -> Option<Part> {
     }
 }
 
+fn strip_node_headers(
+    rows: &mut Vec<String>,
+    session: Option<&str>,
+    expected: Option<&crate::continuity::NodePair>,
+) -> Result<(), &'static str> {
+    let Some(sid) = session else { return Ok(()) };
+    let Some(first) = rows.iter().position(|r| !r.is_empty()) else {
+        return Ok(());
+    };
+    if rows[first].strip_prefix("T3-SESSION ") != Some(sid) {
+        return Ok(());
+    }
+    let mut count = 0;
+    let mut seen = 0;
+    let mut malformed = false;
+    for row in &rows[first + 1..] {
+        let (tag, value) = row.split_once(' ').unwrap_or((row, ""));
+        let (bit, matched) = match tag {
+            "T3-NODE" => (1, expected.is_none_or(|n| n.user == value)),
+            "T3-PARENT" => (
+                2,
+                expected.is_none_or(|n| n.parent.as_deref().unwrap_or("ROOT") == value),
+            ),
+            "T3-REPLY-NODE" => (4, expected.is_none_or(|n| n.reply == value)),
+            _ if row.starts_with("T3-NODE")
+                || row.starts_with("T3-PARENT")
+                || row.starts_with("T3-REPLY-NODE") =>
+            {
+                (0, false)
+            }
+            _ => break,
+        };
+        let valid =
+            (bit == 2 && value == "ROOT") || value.strip_prefix('N').is_some_and(|n| hex(n, 8));
+        malformed |= !matched || !valid || seen & bit != 0;
+        seen |= bit;
+        count += 1;
+    }
+    // Never accept a pasted framing template as evidence, including old
+    // templates visible in a native transcript while preparing a resume.
+    let tag = rows.get(first + 1 + count).map_or("", String::as_str);
+    if malformed && !tag.starts_with("T3-PART <") {
+        return Err("Conflicting native node headers. Delivery unconfirmed.");
+    }
+    rows.drain(first + 1..first + 1 + count);
+    Ok(())
+}
+
 pub fn parts<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     c: &Correlation,
     session: Option<&str>,
 ) -> Vec<Part> {
+    checked_parts(lines, c, session, None).unwrap_or_default()
+}
+
+pub(crate) fn checked_parts<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    c: &Correlation,
+    session: Option<&str>,
+    expected: Option<&crate::continuity::NodePair>,
+) -> Result<Vec<Part>, &'static str> {
     let mut collecting: Option<Vec<String>> = None;
     let mut out = Vec::new();
     for raw in lines {
@@ -153,6 +218,7 @@ pub fn parts<'a>(
         if line == c.tail || line.ends_with(&format!(" {}", c.tail)) {
             let prefix = line.strip_suffix(&c.tail).unwrap_or(line);
             rows.push(prefix.strip_suffix(' ').unwrap_or(prefix).into());
+            strip_node_headers(rows, session, expected)?;
             if let Some(part) = decode_body(&rows.join("\n"), session) {
                 out.push(part);
             }
@@ -161,7 +227,7 @@ pub fn parts<'a>(
             rows.push(line.into());
         }
     }
-    out
+    Ok(out)
 }
 
 /// The native transcript overlay renders a speaker label on the first row
@@ -169,6 +235,14 @@ pub fn parts<'a>(
 /// the exact matching scope line, not from the person's name or local data.
 /// Preserve relative code indentation and reject ambiguous/truncated frames.
 pub fn transcript_parts(rows: &[String], c: &Correlation, session: Option<&str>) -> Vec<Part> {
+    checked_transcript(rows, c, session, None).unwrap_or_default()
+}
+pub(crate) fn checked_transcript(
+    rows: &[String],
+    c: &Correlation,
+    session: Option<&str>,
+    expected: Option<&crate::continuity::NodePair>,
+) -> Result<Vec<Part>, &'static str> {
     let mut out = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let Some(prefix) = row.trim_end().strip_suffix(&c.head) else {
@@ -203,14 +277,6 @@ pub fn transcript_parts(rows: &[String], c: &Correlation, session: Option<&str>)
         {
             continue;
         }
-        if scope.is_some()
-            && !rows
-                .get(i + 2)
-                .and_then(|r| r.strip_prefix(gutter))
-                .is_some_and(|r| r.starts_with("T3-PART "))
-        {
-            continue;
-        }
         let mut frame = vec![c.head.as_str()];
         for line in rows.iter().skip(i + 1) {
             let line = line.trim_end();
@@ -222,7 +288,7 @@ pub fn transcript_parts(rows: &[String], c: &Correlation, session: Option<&str>)
             };
             frame.push(body);
             if body == c.tail || body.ends_with(&format!(" {}", c.tail)) {
-                out.extend(parts(frame.iter().copied(), c, session));
+                out.extend(checked_parts(frame.iter().copied(), c, session, expected)?);
                 break;
             }
             if body == c.head {
@@ -230,7 +296,7 @@ pub fn transcript_parts(rows: &[String], c: &Correlation, session: Option<&str>)
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Accumulated native evidence shared by live capture and read-only recovery.
@@ -244,6 +310,9 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
     pub(crate) fn observe(
         &mut self,
         parts: impl IntoIterator<Item = Part>,
@@ -295,7 +364,7 @@ impl Snapshot {
                 .len()
                 .saturating_add(if self.parts.is_empty() { 0 } else { 2 });
             let next_bytes = self.bytes.saturating_add(added);
-            if next_bytes > MAX_REPLY_BYTES {
+            if next_bytes > crate::continuity::reply_limit() {
                 return Err("Native reply exceeds transport limit; delivery unconfirmed.");
             }
             self.bytes = next_bytes;
@@ -333,6 +402,18 @@ impl Default for Capture {
     }
 }
 impl Capture {
+    pub(crate) fn starting_at(next: u16) -> Self {
+        Self {
+            next,
+            ..Self::default()
+        }
+    }
+    pub(crate) fn has_gap(&self) -> bool {
+        self.evidence
+            .parts
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= self.next)
+    }
     pub(crate) fn observed_count(&self) -> usize {
         self.evidence.parts.len()
     }

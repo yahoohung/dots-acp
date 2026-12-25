@@ -1,7 +1,9 @@
 //! Native CLI PTY: transport only. T3 retains workflow control.
 
 use crate::{
+    continuity::NodePair,
     framing::{self, Capture, Part, Snapshot},
+    journal::{self, Attempt, Checkpoint},
     pty_io::PtyIo,
     readiness::{self, Activity, EntryRetry},
     receipt::Receipt,
@@ -22,7 +24,7 @@ pub struct Failure {
     pub may_have_sent: bool,
 }
 impl Failure {
-    fn before(code: u8, message: &'static str) -> Self {
+    pub(crate) fn before(code: u8, message: &'static str) -> Self {
         Self {
             code,
             message,
@@ -132,6 +134,7 @@ impl Terminal {
         &mut self,
         receipt: &Receipt,
         evidence: &mut Snapshot,
+        nodes: Option<&NodePair>,
         cancel: &AtomicBool,
     ) -> Result<(), Failure> {
         let Some(c) = receipt.correlation.as_ref() else {
@@ -169,7 +172,8 @@ impl Terminal {
             if !overlay(&rows) {
                 break;
             }
-            let decoded = framing::transcript_parts(&rows, c, receipt.session.as_deref());
+            let decoded = framing::checked_transcript(&rows, c, receipt.session.as_deref(), nodes)
+                .map_err(Failure::integrity)?;
             evidence.observe(decoded).map_err(Failure::integrity)?;
             if evidence.complete() {
                 break;
@@ -382,6 +386,9 @@ impl Terminal {
         Ok(true)
     }
 }
+pub(crate) fn paste_confirm_timeout(chars: usize) -> Duration {
+    Duration::from_secs(5 + (chars / 6_000).min(10) as u64)
+}
 fn paste_verified(
     terminal: &mut Terminal,
     body: &str,
@@ -394,7 +401,9 @@ fn paste_verified(
     let draft_text = format!("{body}{frame}");
     // First require fresh paste evidence. Immediately before submission
     // verify all of the text, scope, frame and chips together.
-    if draft_text.chars().count() <= readiness::NATIVE_LARGE_PASTE_CHARS {
+    if !frame.contains("T3-INPUT-CHUNK ")
+        && draft_text.chars().count() <= readiness::NATIVE_LARGE_PASTE_CHARS
+    {
         let proof = readiness::DraftProof::frame(c, &terminal.rows());
         terminal
             .write(
@@ -403,9 +412,11 @@ fn paste_verified(
             )
             .map_err(|_| fail())?;
         if !terminal
-            .wait(cancel, Duration::from_secs(5), |rows| {
-                readiness::draft_ready(rows, steer) && proof.observed(rows)
-            })
+            .wait(
+                cancel,
+                paste_confirm_timeout(body.chars().count()),
+                |rows| readiness::draft_ready(rows, steer) && proof.observed(rows),
+            )
             .map_err(|_| fail())?
         {
             return Err(fail());
@@ -416,9 +427,11 @@ fn paste_verified(
             .write(&framing::paste_packet(body).map_err(|_| fail())?, cancel)
             .map_err(|_| fail())?;
         if !terminal
-            .wait(cancel, Duration::from_secs(5), |rows| {
-                readiness::draft_ready(rows, steer) && body_proof.observed(rows)
-            })
+            .wait(
+                cancel,
+                paste_confirm_timeout(body.chars().count()),
+                |rows| readiness::draft_ready(rows, steer) && body_proof.observed(rows),
+            )
             .map_err(|_| fail())?
         {
             return Err(fail());
@@ -428,11 +441,15 @@ fn paste_verified(
             .write(&framing::paste_packet(frame).map_err(|_| fail())?, cancel)
             .map_err(|_| fail())?;
         if !terminal
-            .wait(cancel, Duration::from_secs(5), |rows| {
-                readiness::draft_ready(rows, steer)
-                    && frame_proof.observed(rows)
-                    && body_proof.observed(rows)
-            })
+            .wait(
+                cancel,
+                paste_confirm_timeout(body.chars().count()),
+                |rows| {
+                    readiness::draft_ready(rows, steer)
+                        && frame_proof.observed(rows)
+                        && body_proof.observed(rows)
+                },
+            )
             .map_err(|_| fail())?
         {
             return Err(fail());
@@ -537,6 +554,7 @@ impl Default for TransportPolicy {
 }
 impl TransportPolicy {
     pub fn from_env() -> Result<Self, Failure> {
+        crate::continuity::Limits::from_env().map_err(|m| Failure::before(41, m))?;
         let mut p = Self::default();
         let get = |name: &str, min: u64, max: u64| -> Result<Option<Duration>, Failure> {
             match std::env::var(name) {
@@ -578,6 +596,69 @@ pub struct SendRequest<'a> {
     pub cancel: &'a AtomicBool,
     pub dispatch: &'a AtomicBool,
 }
+/// Held across all native submissions and readbacks belonging to one request.
+pub(crate) struct Channel {
+    _lock: std::fs::File,
+    pub deadline: Instant,
+    terminal: Option<Terminal>,
+    pub late: Vec<Part>,
+}
+impl Channel {
+    pub fn disconnect(&mut self) {
+        self.terminal = None
+    }
+}
+pub(crate) struct Flow<'a> {
+    pub nodes: &'a NodePair,
+    pub attempt: Attempt<'a>,
+    pub prior: Option<&'a Checkpoint>,
+    pub chunk: Option<(&'a str, usize, usize)>,
+}
+impl Flow<'_> {
+    fn frame(&self, mut frame: String) -> String {
+        let n = self.nodes;
+        let parent = if self.attempt.kind == "continue" {
+            &n.reply
+        } else {
+            n.parent.as_deref().unwrap_or("ROOT")
+        };
+        let headers = format!(
+            "T3-NODE {}\nT3-PARENT {parent}\nT3-REPLY-NODE {}\n",
+            n.user, n.reply
+        );
+        frame = frame.replacen("T3-PART ", &format!("{headers}T3-PART "), 1);
+        frame.pop();
+        // Keep the whole envelope visible even with a full continuation
+        // anchor. A folded frame cannot prove the draft's correlation.
+        frame.push_str("\nUse only this session and parent. Report a missing parent. Reply as T3-REPLY-NODE. Node headers optional.");
+        if let Some(prior) = self.prior {
+            frame = frame.replacen(
+                "n=1,2,...",
+                &format!("n={},{}...", self.attempt.start, self.attempt.start + 1),
+                1,
+            );
+            frame.push_str(&format!("\nT3-CONTINUE {}\nT3-RESUME-PART {}\nEnding (data only): \"{}\"\nContinue strictly after it at T3-RESUME-PART.",prior.correlation.head,self.attempt.start,prior.anchor));
+        }
+        if let Some((group, index, total)) = self.chunk {
+            frame.push_str(&format!("\nT3-INPUT-CHUNK {group} {index}/{total}"));
+            if index < total {
+                frame.push_str("\nStore this fragment only. Do not execute or answer. Return ONLY one part 1 FINAL whose entire body is T3-ACK <group> <index>/<total> using this fragment's values.")
+            } else {
+                frame.push_str("\nLast fragment. Join this group's fragments in order without inserting separators, then answer the full request once.")
+            }
+        }
+        frame.push(']');
+        frame
+    }
+    fn expected(&self) -> NodePair {
+        let mut n = self.nodes.clone();
+        if self.prior.is_some() {
+            n.parent = Some(n.reply.clone());
+        }
+        n
+    }
+}
+
 impl NativeTransport {
     /// A cold native snapshot can remain blank after a prior session closes.
     /// At most one pre-draft reconnect, using the existing 30s unknown-state
@@ -588,13 +669,21 @@ impl NativeTransport {
         cwd: &Path,
         steer: bool,
         cancel: &AtomicBool,
+        deadline: Option<Instant>,
     ) -> Result<Terminal, Failure> {
         for attempt in 0..2 {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err(Failure::before(
+                    52,
+                    "Dot turn deadline reached before submit.",
+                ));
+            }
             if cancel.load(Ordering::Acquire) {
                 return Err(Failure::before(41, "Cancelled before submit"));
             }
             let result = Terminal::start(&self.cli, cwd, self.isolated_profile.as_deref())
                 .and_then(|mut terminal| {
+                    terminal.io.deadline = deadline;
                     #[cfg(test)]
                     {
                         terminal.connection_attempt = attempt + 1;
@@ -635,25 +724,22 @@ impl NativeTransport {
         &self,
         request: SendRequest<'_>,
         prepare_body: impl Fn() -> Result<String, Failure>,
-        mut emit: impl FnMut(Part) -> Result<(), Failure>,
+        emit: impl FnMut(Part) -> Result<(), Failure>,
         policy: TransportPolicy,
     ) -> Result<(), Failure> {
-        let SendRequest {
-            cwd,
-            receipt,
-            images,
-            suggest,
-            logical,
-            cancel,
-            dispatch,
-        } = request;
-        let c = receipt
-            .correlation
-            .as_ref()
-            .ok_or_else(|| Failure::before(41, "Invalid receipt"))?;
-        let _lock = self
+        let mut channel = self.channel(request.cancel, request.logical, policy)?;
+        self.send_locked(request, prepare_body, emit, policy, &mut channel, None)
+    }
+    pub(crate) fn channel(
+        &self,
+        cancel: &AtomicBool,
+        logical: bool,
+        policy: TransportPolicy,
+    ) -> Result<Channel, Failure> {
+        let deadline = Instant::now() + policy.hard_limit;
+        let lock = self
             .state
-            .acquire(cancel, Instant::now() + policy.hard_limit, logical)
+            .acquire(cancel, deadline, logical)
             .map_err(|e| match e.kind() {
                 io::ErrorKind::Interrupted => Failure::before(41, "Cancelled before submit"),
                 io::ErrorKind::TimedOut => Failure::before(
@@ -665,6 +751,35 @@ impl NativeTransport {
                     "Another Dot CLI request has the terminal; nothing was sent.",
                 ),
             })?;
+        Ok(Channel {
+            _lock: lock,
+            deadline,
+            terminal: None,
+            late: Vec::new(),
+        })
+    }
+    pub(crate) fn send_locked(
+        &self,
+        request: SendRequest<'_>,
+        prepare_body: impl Fn() -> Result<String, Failure>,
+        mut emit: impl FnMut(Part) -> Result<(), Failure>,
+        policy: TransportPolicy,
+        channel: &mut Channel,
+        flow: Option<&Flow<'_>>,
+    ) -> Result<(), Failure> {
+        let SendRequest {
+            cwd,
+            receipt,
+            images,
+            suggest,
+            logical: _,
+            cancel,
+            dispatch,
+        } = request;
+        let c = receipt
+            .correlation
+            .as_ref()
+            .ok_or_else(|| Failure::before(41, "Invalid receipt"))?;
         let current_body = prepare_body()?;
         let active = self.state.checked_active().map_err(|_| {
             Failure::before(50, "Cannot verify prior native turn; nothing was sent.")
@@ -679,11 +794,31 @@ impl NativeTransport {
         let previous = target.as_ref().or(receipt.steer_from.as_ref());
         let frame = framing::reply_frame(c, receipt.session.as_deref(), suggest, previous)
             .map_err(|_| Failure::before(41, "Invalid reply correlation"))?;
+        let frame = if let Some(f) = flow {
+            f.frame(frame)
+        } else {
+            frame
+        };
+        let expected = flow.map(Flow::expected);
         let draft_text = format!("{current_body}{frame}");
         // Validate all bytes before writing anything into the terminal.
         framing::paste_packet(&draft_text)
             .map_err(|_| Failure::before(41, "Invalid terminal text"))?;
-        let mut terminal = self.connect_ready(cwd, steer, cancel)?;
+        // Logical chains share a single deadline. Low-level single-shot callers
+        // retain their original reply timeout starting after submission.
+        let deadline = flow.map(|_| channel.deadline);
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Failure::before(
+                52,
+                "Dot turn deadline reached before submit.",
+            ));
+        }
+        let mut terminal = if let Some(mut t) = channel.terminal.take() {
+            t.wait_ready(cancel, false, Duration::from_secs(5))?;
+            t
+        } else {
+            self.connect_ready(cwd, steer, cancel, deadline)?
+        };
         let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
         // A reconnect can take time. Do not stage a superseded request.
         if prepare_body()? != current_body {
@@ -698,20 +833,6 @@ impl NativeTransport {
                 "Dot composer was not ready to submit the draft; nothing was sent.",
             )
         };
-        let image_proofs = stage_images(&mut terminal, images, cancel)?;
-        paste_verified(&mut terminal, &current_body, &frame, c, steer, cancel)?;
-        // Verify all chips after the final redraw, before the last owner
-        // revalidation and before sending Enter. Literal labels in the
-        // visible body do not count; long body pastes are folded.
-        let visible = if current_body.chars().count() > readiness::NATIVE_LARGE_PASTE_CHARS {
-            frame.as_str()
-        } else {
-            draft_text.as_str()
-        };
-        confirm_images(&mut terminal, &image_proofs, visible, steer, cancel)?;
-        if cancel.load(Ordering::Acquire) {
-            return Err(Failure::before(41, "Cancelled before submit"));
-        }
         if let Some(previous) = active
             .as_ref()
             .filter(|_| receipt.journal == self.state.journal())
@@ -723,13 +844,66 @@ impl NativeTransport {
                 )
             })?;
         }
-        // The marker covers a crash immediately before or after Enter. It
-        // remains distinct from the post-write dispatch evidence.
-        self.state.mark_active(c).map_err(|_| draft_fail())?;
+        // Reserve before staging. The composer may hold a database writer
+        // while a draft is present. Roll back every proven non-write.
+        let mut marker_changed = false;
+        let armed = flow
+            .map(|f| journal::arm(receipt, &f.attempt))
+            .transpose()
+            .map_err(|_| Failure::before(41, "Cannot reserve native attempt. Nothing was sent."))?;
         let submit = (|| {
+            let image_proofs = stage_images(&mut terminal, images, cancel)?;
+            paste_verified(&mut terminal, &current_body, &frame, c, steer, cancel)?;
+            // Verify all chips after the final redraw, before the last owner
+            // revalidation and before sending Enter. Literal labels in the
+            // visible body do not count; long body pastes are folded.
+            let visible = if current_body.chars().count() > readiness::NATIVE_LARGE_PASTE_CHARS {
+                frame.as_str()
+            } else {
+                draft_text.as_str()
+            };
+            confirm_images(&mut terminal, &image_proofs, visible, steer, cancel)?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(Failure::before(41, "Cancelled before submit"));
+            }
+            // A crash around the write must retain evidence of uncertainty.
+            marker_changed = true;
+            self.state.mark_active(c).map_err(|_| draft_fail())?;
             let stop = Instant::now() + Duration::from_secs(2);
             loop {
-                let rows = terminal.rows();
+                let rows = terminal.io.draft_rows();
+                if let Some(prior) = flow.and_then(|f| f.prior) {
+                    let rows = terminal.history_rows();
+                    let mut observed = framing::checked_parts(
+                        rows.iter().map(String::as_str),
+                        &prior.correlation,
+                        receipt.session.as_deref(),
+                        Some(&prior.wire_nodes()),
+                    )
+                    .map_err(|m| Failure::before(46, m))?;
+                    // Readback stored logical indices. Apply the previous
+                    // attempt's offset before comparing a still-visible page.
+                    if prior.start > 1 && !observed.is_empty() {
+                        let mut offset = Some(prior.offset.ok_or_else(|| {
+                            Failure::before(46, "Missing continuation numbering.")
+                        })?);
+                        normalize_indices(&mut observed, prior.start, &mut offset, receipt)
+                            .map_err(|f| Failure::before(f.code, f.message))?;
+                    }
+                    if observed.iter().any(|p| !channel.late.contains(p)) {
+                        channel.late = observed;
+                        return Err(Failure::before(
+                            53,
+                            "New native evidence arrived before continuation. Nothing was resent.",
+                        ));
+                    }
+                    if readiness::activity(&rows) != Activity::Idle {
+                        return Err(Failure::before(
+                            50,
+                            "Native response is no longer idle. Nothing was resent.",
+                        ));
+                    }
+                }
                 if !readiness::composer_visible(&rows, true) {
                     if let Some(kind) = crate::native_fault::before(&rows) {
                         return Err(Failure::native(kind, false));
@@ -760,7 +934,7 @@ impl NativeTransport {
                 if cancel.load(Ordering::Acquire) {
                     return Err(Failure::before(41, "Cancelled before submit"));
                 }
-                if Instant::now() >= stop {
+                if Instant::now() >= stop || deadline.is_some_and(|end| Instant::now() >= end) {
                     return Err(draft_fail());
                 }
                 // Unlike paste writes this one-byte write must never follow
@@ -781,6 +955,16 @@ impl NativeTransport {
         let prior_notices = match submit {
             Ok(notices) => notices,
             Err(failure) => {
+                if let (Some(f), Some(prior)) = (flow, armed.as_ref()) {
+                    journal::disarm(receipt, &f.attempt, prior).map_err(|_| {
+                        Failure::after(
+                            "Cannot restore the earlier native attempt. Delivery unconfirmed.",
+                        )
+                    })?;
+                }
+                if !marker_changed {
+                    return Err(failure);
+                }
                 let restored = match active.as_ref() {
                     Some(previous) => self.state.mark_active(previous),
                     None => self.state.clear_active(c),
@@ -801,8 +985,10 @@ impl NativeTransport {
                 )
             })?;
         }
-        let deadline = Instant::now() + policy.hard_limit;
-        let mut capture = Capture::default();
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + policy.hard_limit);
+        let first = flow.map_or(1, |f| f.attempt.start);
+        let mut capture = Capture::starting_at(first);
+        let mut offset = if first == 1 { Some(0) } else { None };
         let mut idle_since = None;
         let mut last_progress = Instant::now();
         while Instant::now() < deadline {
@@ -811,20 +997,26 @@ impl NativeTransport {
             // FINAL is rendered; parse retained scrollback as well.
             let rows = terminal.history_rows();
             let known_parts = capture.observed_count();
-            for part in capture
-                .consume(framing::parts(
-                    rows.iter().map(String::as_str),
-                    c,
-                    receipt.session.as_deref(),
-                ))
-                .map_err(Failure::integrity)?
-            {
+            let mut parts = framing::checked_parts(
+                rows.iter().map(String::as_str),
+                c,
+                receipt.session.as_deref(),
+                expected.as_ref(),
+            )
+            .map_err(Failure::integrity)?;
+            if first > 1 && !parts.is_empty() {
+                normalize_indices(&mut parts, first, &mut offset, receipt)?;
+            }
+            for part in capture.consume(parts).map_err(Failure::integrity)? {
                 let final_part = part.final_part;
                 emit(part)?;
                 if final_part {
                     self.state.clear_active(c).map_err(|_| {
                         Failure::after("Final received; local state update failed.")
                     })?;
+                    if flow.is_some_and(|f| f.attempt.kind == "input") {
+                        channel.terminal = Some(terminal);
+                    }
                     return Ok(());
                 }
             }
@@ -849,6 +1041,17 @@ impl NativeTransport {
                 Activity::Idle => {
                     let start = *idle_since.get_or_insert(now);
                     if now.duration_since(start) >= policy.idle_without_final {
+                        if flow.is_some()
+                            && capture.observed_count() > 0
+                            && !capture.has_gap()
+                            && status.is_ok()
+                        {
+                            return Err(Failure {
+                                code: 54,
+                                message: "Reply paused after MORE. Use dots continue to resume.",
+                                may_have_sent: true,
+                            });
+                        }
                         return Err(Failure::after("Native Dot is idle without a matching FINAL; delivery unconfirmed. Nothing was resent."));
                     }
                 }
@@ -906,7 +1109,7 @@ impl NativeTransport {
         receipt: &Receipt,
         cancel: &AtomicBool,
     ) -> Result<Vec<Part>, Failure> {
-        self.readback_with(cwd, receipt, cancel, |_| Ok(false))
+        self.readback_with(cwd, receipt, cancel, |_| Ok(false), |_| Ok(()))
     }
 
     /// The persistence callback executes while the native terminal lock is
@@ -918,6 +1121,7 @@ impl NativeTransport {
         receipt: &Receipt,
         cancel: &AtomicBool,
         persist: impl FnOnce(&[Part]) -> Result<bool, Failure>,
+        on_failure: impl FnOnce(&Failure) -> Result<(), Failure>,
     ) -> Result<Vec<Part>, Failure> {
         let Some(c) = receipt.correlation.as_ref() else {
             return Ok(vec![]);
@@ -931,11 +1135,68 @@ impl NativeTransport {
                     "Shared Dot terminal is busy with another request; could not read native history. Try dots recover again once idle; nothing was resent.",
                 ),
             })?;
+        // A conflicting read must close the continuation path before another
+        // writer can acquire this terminal. Passive probes leave state alone.
+        let observed = self
+            .scan(
+                cwd,
+                receipt,
+                cancel,
+                Instant::now() + Duration::from_secs(50),
+                false,
+            )
+            .and_then(|(parts, _)| Ok((persist(&parts)?, parts)));
+        let (complete, result) = match observed {
+            Ok(value) => value,
+            Err(error) => {
+                on_failure(&error)?;
+                return Err(error);
+            }
+        };
+        if complete {
+            self.state.clear_active(c).map_err(|_| {
+                Failure::after("Final receipt committed; local marker update failed.")
+            })?;
+        }
+        Ok(result)
+    }
+    pub(crate) fn scan(
+        &self,
+        cwd: &Path,
+        receipt: &Receipt,
+        cancel: &AtomicBool,
+        deadline: Instant,
+        strict: bool,
+    ) -> Result<(Vec<Part>, bool), Failure> {
+        let c = receipt
+            .correlation
+            .as_ref()
+            .ok_or_else(|| Failure::before(41, "Invalid correlation."))?;
+        let saved = if receipt.journal == self.state.journal() {
+            journal::lookup(receipt).map_err(|_| Failure::after("Cannot verify saved reply."))?
+        } else {
+            None
+        };
+        // The receipt may have been selected before this caller acquired the
+        // physical lock. Never normalize an older frame using a newer attempt.
+        if saved.as_ref().is_some_and(|cp| {
+            cp.correlation != *c
+                || matches!(
+                    cp.status.as_str(),
+                    "conflict" | "superseded" | "cancelled" | "tool"
+                )
+        }) {
+            return Err(Failure::after(
+                "The recorded attempt is no longer eligible for readback. Nothing was resent.",
+            ));
+        }
+        let nodes = saved.as_ref().map(Checkpoint::wire_nodes);
         let mut evidence = Snapshot::default();
+        let mut idle = false;
         // Read-only reconnect is safe even when the room initially shows a
         // stale/empty snapshot. Never paste or send a prompt on this path.
-        for _ in 0..2 {
-            if cancel.load(Ordering::Acquire) {
+        for _ in 0..if strict { 1 } else { 2 } {
+            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
                 break;
             }
             let Ok(mut terminal) =
@@ -943,32 +1204,30 @@ impl NativeTransport {
             else {
                 continue;
             };
+            terminal.io.deadline = Some(deadline);
             if terminal.open_dot(cancel).is_err() {
                 continue;
             }
-            let stop = Instant::now() + Duration::from_secs(10);
+            let stop = deadline.min(Instant::now() + Duration::from_secs(10));
             let mut idle_since = None;
             let mut saw_healthy_snapshot = false;
             while Instant::now() < stop {
                 let status = terminal.read(Duration::from_millis(500), cancel);
                 let rows = terminal.history_rows();
-                let parts = framing::parts(
+                let parts = framing::checked_parts(
                     rows.iter().map(String::as_str),
                     c,
                     receipt.session.as_deref(),
-                );
+                    nodes.as_ref(),
+                )
+                .map_err(Failure::integrity)?;
                 if !parts.is_empty() {
                     terminal.io.entry = EntryRetry::Disabled;
                 }
                 evidence.observe(parts).map_err(Failure::integrity)?;
-                if evidence.complete() {
-                    let result = evidence.into_parts();
-                    if persist(&result)? {
-                        self.state.clear_active(c).map_err(|_| {
-                            Failure::after("Final receipt committed; local marker update failed.")
-                        })?;
-                    }
-                    return Ok(result);
+                idle = status.is_ok() && readiness::activity(&terminal.rows()) == Activity::Idle;
+                if evidence.complete() || (strict && idle && !evidence.is_empty()) {
+                    break;
                 }
                 if status.is_err() {
                     break;
@@ -989,21 +1248,55 @@ impl NativeTransport {
                     idle_since = None;
                 }
             }
-            if !evidence.complete() {
-                terminal.older_reply_pages(receipt, &mut evidence, cancel)?;
+            if !evidence.complete() && (!strict || evidence.is_empty()) && Instant::now() < deadline
+            {
+                terminal.older_reply_pages(receipt, &mut evidence, nodes.as_ref(), cancel)?;
             }
             if evidence.complete() || saw_healthy_snapshot {
                 break;
             }
         }
-        let result = evidence.into_parts();
-        if persist(&result)? {
-            self.state.clear_active(c).map_err(|_| {
-                Failure::after("Final receipt committed; local marker update failed.")
-            })?;
+        let mut parts = evidence.into_parts();
+        if let Some(cp) = saved.filter(|c| c.start > 1 && !parts.is_empty()) {
+            let mut offset = cp.offset;
+            normalize_indices(&mut parts, cp.start, &mut offset, receipt)?;
         }
-        Ok(result)
+        Ok((parts, idle))
     }
+}
+
+pub(crate) fn normalize_indices(
+    parts: &mut [Part],
+    start: u16,
+    offset: &mut Option<u16>,
+    receipt: &Receipt,
+) -> Result<(), Failure> {
+    let bad = || Failure::integrity("Conflicting continuation numbering. Delivery unconfirmed.");
+    let shift = match *offset {
+        Some(n) => n,
+        None => {
+            let first = parts.iter().filter_map(|p| p.index).min().ok_or_else(bad)?;
+            let n = if first == 1 {
+                start - 1
+            } else if first >= start {
+                0
+            } else {
+                return Err(bad());
+            };
+            journal::offset(receipt, n).map_err(|_| bad())?;
+            *offset = Some(n);
+            n
+        }
+    };
+    for p in parts {
+        p.index = Some(
+            p.index
+                .and_then(|n| n.checked_add(shift))
+                .filter(|n| *n >= start && *n <= 999)
+                .ok_or_else(bad)?,
+        )
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1031,7 +1324,12 @@ mod live_native_probe {
             isolated_profile: None,
         };
         let terminal = transport
-            .connect_ready(&home, false, &cancel)
+            .connect_ready(
+                &home,
+                false,
+                &cancel,
+                Some(Instant::now() + Duration::from_secs(60)),
+            )
             .expect("native composer idle after bounded reconnect; no message sent");
         assert!(readiness::empty_ready(&terminal.rows(), false));
         println!(
@@ -1065,15 +1363,27 @@ mod live_native_probe {
             "x".repeat(930),
         ] {
             let mut terminal = transport
-                .connect_ready(&home, true, &cancel)
+                .connect_ready(
+                    &home,
+                    false,
+                    &cancel,
+                    Some(Instant::now() + Duration::from_secs(60)),
+                )
                 .expect("native composer ready before draft");
             let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
             let c = crate::framing::Correlation::random();
             let frame = framing::reply_frame(&c, Some(&"a".repeat(32)), false, None).unwrap();
-            paste_verified(&mut terminal, &body, &frame, &c, true, &cancel)
+            paste_verified(&mut terminal, &body, &frame, &c, false, &cancel)
                 .expect("native draft proof; never submitted");
             assert!(
-                readiness::coherent_draft(&terminal.rows(), &trailer, &body, &frame, 0, true),
+                readiness::coherent_draft(
+                    &terminal.io.draft_rows(),
+                    &trailer,
+                    &body,
+                    &frame,
+                    0,
+                    false
+                ),
                 "incoherent synthetic draft, chars={}",
                 body.chars().count()
             );
@@ -1109,19 +1419,24 @@ mod live_native_probe {
             isolated_profile: None,
         };
         let mut terminal = transport
-            .connect_ready(&home, true, &cancel)
+            .connect_ready(
+                &home,
+                false,
+                &cancel,
+                Some(Instant::now() + Duration::from_secs(60)),
+            )
             .expect("native composer available");
         let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
         let proofs = stage_images(&mut terminal, &paths, &cancel).expect("fresh image chips");
         let body = "synthetic no-send image validation";
         let c = crate::framing::Correlation::random();
         let frame = framing::reply_frame(&c, Some(&"a".repeat(32)), false, None).unwrap();
-        paste_verified(&mut terminal, body, &frame, &c, true, &cancel).expect("fresh body frame");
+        paste_verified(&mut terminal, body, &frame, &c, false, &cancel).expect("fresh body frame");
         confirm_images(
             &mut terminal,
             &proofs,
             &format!("{body}{frame}"),
-            true,
+            false,
             &cancel,
         )
         .expect("both image chips remain; never submitted");
@@ -1131,9 +1446,145 @@ mod live_native_probe {
             body,
             &frame,
             2,
-            true
+            false
         ));
         println!("native two-image draft verified; no submit");
+    }
+    fn linked_checkpoint() -> Checkpoint {
+        Checkpoint {
+            run: "synthetic".into(),
+            nodes: NodePair {
+                user: "N11111111".into(),
+                parent: Some("N22222222".into()),
+                reply: "N33333333".into(),
+            },
+            correlation: framing::Correlation::random(),
+            last: 2,
+            start: 1,
+            offset: None,
+            anchor: "測試".repeat(60),
+            status: "paused_more".into(),
+            blocked_at: None,
+            stage: None,
+            kind: "turn".into(),
+            attempt: "synthetic".into(),
+        }
+    }
+
+    #[test]
+    fn direct_work_frame_stays_visible_at_continuation_and_chunk_limits() {
+        let mut prior = linked_checkpoint();
+        prior.last = 998;
+        let c = framing::Correlation::random();
+        let session = "a".repeat(32);
+        let group = "b".repeat(32);
+        for (kind, suggest, steer, stage) in [
+            ("turn", true, true, None),
+            ("input", false, true, Some(1)),
+            ("final_input", true, false, Some(usize::MAX)),
+            ("continue", true, false, None),
+        ] {
+            let continuing = kind == "continue";
+            let flow = Flow {
+                nodes: &prior.nodes,
+                attempt: Attempt {
+                    kind,
+                    start: if continuing { prior.last + 1 } else { 1 },
+                    stage,
+                    command: None,
+                },
+                prior: continuing.then_some(&prior),
+                chunk: stage.map(|i| (group.as_str(), i, usize::MAX)),
+            };
+            let base = framing::reply_frame(
+                &c,
+                Some(&session),
+                suggest,
+                steer.then_some(&prior.correlation),
+            )
+            .unwrap();
+            let frame = flow.frame(base);
+            assert!(
+                frame.chars().count() <= readiness::NATIVE_LARGE_PASTE_CHARS,
+                "{kind}"
+            );
+            assert_eq!(frame.matches("Do the work yourself in Dots").count(), 1);
+            if continuing {
+                assert!(frame.contains("T3-RESUME-PART 999"));
+                assert!(frame.contains(&prior.anchor));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a signed-in, idle Dot. Stages synthetic v0.6 drafts without submitting"]
+    fn native_linked_draft_proof() {
+        let root =
+            PathBuf::from(std::env::var_os("DOTS_ACP_ACCEPTANCE_STATE").expect("explicit state"));
+        let state = State::open(root).expect("private state");
+        let cancel = AtomicBool::new(false);
+        let _lock = state
+            .acquire(&cancel, Instant::now(), false)
+            .expect("shared terminal available");
+        assert!(
+            state.checked_active().unwrap().is_none(),
+            "active request; no probe"
+        );
+        let cwd = PathBuf::from(std::env::var_os("HOME").expect("home"));
+        let transport = NativeTransport {
+            cli: PathBuf::from(crate::auth::CLI),
+            state,
+            isolated_profile: None,
+        };
+        let prior = linked_checkpoint();
+        for (kind, body) in [
+            ("turn", "廣東話短訊草稿".to_owned()),
+            ("input", "廣東話測試".repeat(700)),
+            (
+                "continue",
+                "Continue the unfinished reply for this session.".to_owned(),
+            ),
+        ] {
+            let continuing = kind == "continue";
+            let staging = kind == "input";
+            let flow = Flow {
+                nodes: &prior.nodes,
+                attempt: Attempt {
+                    kind,
+                    start: if continuing { 3 } else { 1 },
+                    stage: staging.then_some(1),
+                    command: None,
+                },
+                prior: continuing.then_some(&prior),
+                chunk: staging.then_some(("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 1, 3)),
+            };
+            let c = framing::Correlation::random();
+            let frame = flow
+                .frame(framing::reply_frame(&c, Some(&"a".repeat(32)), !staging, None).unwrap());
+            let mut terminal = transport
+                .connect_ready(
+                    &cwd,
+                    false,
+                    &cancel,
+                    Some(Instant::now() + Duration::from_secs(60)),
+                )
+                .expect("idle composer available");
+            let trailer = readiness::editor_trailer(&terminal.rows()).to_vec();
+            paste_verified(&mut terminal, &body, &frame, &c, false, &cancel)
+                .expect("draft only, never submit");
+            assert!(
+                readiness::coherent_draft(
+                    &terminal.io.draft_rows(),
+                    &trailer,
+                    &body,
+                    &frame,
+                    0,
+                    false
+                ),
+                "incoherent {kind} draft"
+            );
+            println!("native linked {kind} draft verified without submission");
+        }
     }
 }
 

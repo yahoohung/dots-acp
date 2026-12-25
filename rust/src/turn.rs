@@ -152,14 +152,20 @@ impl<W: Write> Job<W> {
         if self.stopped() {
             return Err("Cancelled before submit".into());
         }
-        self.history
-            .begin(&self.sid, parts)
+        let recover = prompt.text.trim().eq_ignore_ascii_case("dots recover");
+        let resume = if self.logical && prompt.text.trim().eq_ignore_ascii_case("dots continue") {
+            self.backend.paused_nodes(&self.sid)?
+        } else {
+            None
+        };
+        let resuming = resume.is_some();
+        let nodes = self
+            .history
+            .begin(&self.sid, parts, self.logical, resume)
             .map_err(|_| "Cannot save input. Nothing was sent.")?;
         self.turn.begun.store(true, Ordering::Release);
         let tools = self.session.peers.lock().unwrap().catalog();
-        let use_tools = !self.t3
-            && !tools.is_empty()
-            && !prompt.text.trim().eq_ignore_ascii_case("dots recover");
+        let use_tools = !self.t3 && !tools.is_empty() && !crate::continuity::control(&prompt.text);
         let mut emitted = false;
         // Tool requests are accepted only as a complete, correlated FINAL payload.
         // Rotate the nonce on each round and never interpret recovery as a call.
@@ -188,7 +194,7 @@ impl<W: Write> Job<W> {
                 cancel: &self.turn.cancel,
                 dispatch: &self.turn.dispatched,
             };
-            let result = self.backend.execute(execution, &mut |part: Part| {
+            let result = self.backend.execute_linked(execution,nodes.as_ref(), &mut |part: Part| {
                 if failure.is_some() {
                     return;
                 }
@@ -211,10 +217,14 @@ impl<W: Write> Job<W> {
                     failure = Some("Unusable or recovered MCP request. No tool was run.".into());
                     return;
                 }
-                let text = if emitted { format!("\n\n{}", part.body) } else { part.body };
+                // The logical index survives a new ACP request and native renumbering.
+                // Resuming a staged input can still produce the very first reply part.
+                let suffix = resuming && part.index.is_some_and(|index| index > 1);
+                let text = if emitted || suffix { format!("\n\n{}", part.body) } else { part.body };
                 published = true;
                 emitted = true;
-                let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+                let mut update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+                if let Some(n)=&nodes {update["_meta"]["dotsCli"]=n.meta(false)}
                 if let Err(e) = self.update(update) {
                     failure = Some(e);
                 }
@@ -223,10 +233,22 @@ impl<W: Write> Job<W> {
                 return Err(error);
             }
             let suggestion = result?;
+            if recover && self.logical {
+                if let Some(recorded) = self.backend.saved_reply(&self.sid)? {
+                    self.history
+                        .reconcile(&self.sid, &recorded)
+                        .map_err(|_| "Cannot reconcile recorded ACP reply.")?;
+                }
+            }
             if self.stopped() && !published {
                 return Err("Cancelled".into());
             }
             let Some(spec) = call else {
+                if let Some(pair) = nodes.as_ref().filter(|_| !recover && published) {
+                    self.history
+                        .confirm(&self.sid, pair)
+                        .map_err(|_| "Cannot commit ACP response history.")?;
+                }
                 return Ok(suggestion);
             };
             // FINAL ended this native request. Permission and local tool work

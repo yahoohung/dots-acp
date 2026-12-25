@@ -875,6 +875,7 @@ impl DoctorReport {
             "release_status": self.release_status,
             "profile_mode": self.profile_mode,
             "overall_status": self.overall_status(),
+            "limits": crate::continuity::Limits::from_env().ok(),
             "counts": {
                 "pass": counts.0,
                 "warn": counts.1,

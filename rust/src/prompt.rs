@@ -175,6 +175,9 @@ pub fn extract(parts: &Value) -> Result<Prompt, &'static str> {
         }
     }
     let mut text = extract_text(&words)?;
+    if !images.is_empty() && crate::continuity::control(&text) {
+        return Err("Recovery and continuation require text alone. Nothing was sent.");
+    }
     // The native CLI stages attachments separately. Keep the original slot
     // of every image whenever any image precedes visible text.
     if words.len() == 2 && words[1].starts_with(RUNTIME_PREFIX) {

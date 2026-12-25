@@ -519,6 +519,26 @@ pub fn serve_with_shutdown<R: BufRead + Send + 'static, W: Write + Send + 'stati
                 if !restore {
                     result["sessionId"] = json!(sid);
                 } else {
+                    let repaired = backend.saved_reply(&sid).and_then(|saved| match saved {
+                        Some(saved) => history
+                            .reconcile(&sid, &saved)
+                            .map_err(|_| "Cannot repair ACP history.".to_owned()),
+                        None => Ok(false),
+                    });
+                    match repaired {
+                        Ok(true) => previous = Some("idle".into()),
+                        Ok(false) => {}
+                        Err(_) => {
+                            error(
+                                &out,
+                                id,
+                                -32603,
+                                "Cannot reconcile recorded ACP reply",
+                                None,
+                            );
+                            continue;
+                        }
+                    }
                     if backend.unresolved_delivery(&sid) {
                         previous = Some("unknown".into());
                     }

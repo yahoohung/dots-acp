@@ -24,6 +24,27 @@ fn safe_id(s: &str, max: usize) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
+/// Reopen without following a replaced symlink. Read at most one extra
+/// byte so a changing file cannot turn validation into an unbounded read.
+pub(crate) fn verify_file(path: &Path, pic: &Image) -> Result<(), Failure> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(err)?;
+    let meta = f.metadata().map_err(err)?;
+    if !meta.is_file() || meta.len() != pic.bytes.len() as u64 {
+        return Err("T3 image did not match its stored original; nothing was sent.".into());
+    }
+    let mut raw = Vec::new();
+    f.take(pic.bytes.len() as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(err)?;
+    if raw != pic.bytes {
+        return Err("T3 image did not match its stored original; nothing was sent.".into());
+    }
+    Ok(())
+}
 pub(crate) fn verify_images(
     declared: &[Value],
     pictures: &[Image],
@@ -60,22 +81,7 @@ pub(crate) fn verify_images(
             return Err("T3 image file could not be verified; nothing was sent.".into());
         }
         let path = &matching[0];
-        let f = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(err)?;
-        let meta = f.metadata().map_err(err)?;
-        if !meta.is_file() || meta.len() != pic.bytes.len() as u64 {
-            return Err("T3 image did not match its stored original; nothing was sent.".into());
-        }
-        let mut raw = Vec::new();
-        f.take(pic.bytes.len() as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(err)?;
-        if raw != pic.bytes {
-            return Err("T3 image did not match its stored original; nothing was sent.".into());
-        }
+        verify_file(path, pic)?;
         if let Some(name) = item["name"].as_str() {
             out.push(format!(
                 "[Attached image \"{name}\" is saved at: {}]",

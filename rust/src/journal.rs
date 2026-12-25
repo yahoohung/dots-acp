@@ -1,10 +1,16 @@
 //! Compatible receipt persistence and idempotent final evidence.
 
+mod continuation;
+mod input;
 use crate::{
     framing::{Correlation, Part},
     receipt::{Failure, Receipt},
     state::private_open,
 };
+pub(crate) use continuation::{
+    arm, attach, disarm, lookup, offset, pending, saved_reply, stop, Attempt, Checkpoint,
+};
+pub(crate) use input::InputPlan;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::{
     path::Path,
@@ -87,7 +93,9 @@ fn prune(tx: &Connection, result: &Receipt) -> Result<(), Failure> {
     tx.execute(
         "DELETE FROM receipts WHERE created < ?1 AND run_id != ?2
          AND NOT (head IS ?3 AND tail IS ?4)
-         AND NOT EXISTS (SELECT 1 FROM uncertain u WHERE u.run_id=receipts.run_id AND u.saved>=?1)",
+         AND NOT EXISTS (SELECT 1 FROM uncertain u WHERE u.run_id=receipts.run_id AND u.saved>=?1)
+         AND NOT EXISTS (SELECT 1 FROM reply_checkpoints p WHERE p.root_run_id=receipts.run_id AND p.updated>=?1
+                            AND p.status NOT IN ('completed','conflict','cancelled','superseded','tool'))",
         params![
             now() - RETENTION,
             result.run,
@@ -106,7 +114,7 @@ fn prune(tx: &Connection, result: &Receipt) -> Result<(), Failure> {
         [],
     )
     .map_err(err)?;
-    Ok(())
+    continuation::cleanup(tx, now() - RETENTION)
 }
 
 // The pre-Enter marker is durable even if the subsequent dispatch INSERT
@@ -136,6 +144,7 @@ pub(crate) fn reserve(
     let mut journal = journal_db(&result.journal)?;
     let tx = journal.transaction().map_err(err)?;
     tx.execute_batch(SCHEMA).map_err(err)?;
+    tx.execute_batch(continuation::SCHEMA).map_err(err)?;
     if tx
         .execute("INSERT OR IGNORE INTO sent VALUES (?)", [message_id])
         .map_err(err)?
@@ -211,6 +220,7 @@ pub(crate) fn reserve_standalone(
     let mut journal = journal_db(&result.journal)?;
     let tx = journal.transaction().map_err(err)?;
     tx.execute_batch(SCHEMA).map_err(err)?;
+    tx.execute_batch(continuation::SCHEMA).map_err(err)?;
     prune(&tx, &result)?;
     let c = Correlation::random();
     if logical {
@@ -235,13 +245,17 @@ pub(crate) fn reserve_standalone(
 // Only a successful submit write creates this evidence. It does not prove
 // remote delivery. The active marker also covers a crash before this commit.
 pub(crate) fn record_dispatch(receipt: &Receipt) -> Result<(), Failure> {
-    let db = journal_db(&receipt.journal)?;
-    db.execute(
+    let mut db = journal_db(&receipt.journal)?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err)?;
+    tx.execute(
         "INSERT OR IGNORE INTO dispatched(run_id) VALUES (?)",
         [&receipt.run],
     )
     .map_err(err)?;
-    Ok(())
+    continuation::submitted(&tx, receipt)?;
+    tx.commit().map_err(err)
 }
 pub fn record(receipt: &Receipt, part: &Part) -> Result<(), Failure> {
     record_batch(receipt, std::slice::from_ref(part)).map(|_| ())
@@ -304,13 +318,30 @@ pub fn record_batch(receipt: &Receipt, parts: &[Part]) -> Result<bool, Failure> 
             |row| row.get(0),
         )
         .map_err(err)?;
-    if bytes > crate::framing::MAX_REPLY_BYTES as i64 {
+    if bytes > crate::continuity::reply_limit() as i64 {
         return Err(
             "Combined reply exceeds the transport limit. Original receipt preserved.".into(),
         );
     }
+    let complete = finals == 1 && first == Some(1) && last.map(u32::from) == Some(count);
+    // An out-of-order FINAL is evidence, never a resume cursor. Keep the
+    // byte limit on all stored evidence, and advance only the contiguous prefix.
+    let (cursor, prefix_bytes) = if last.map_or(0, u32::from) == count {
+        (last.unwrap_or(0), bytes)
+    } else {
+        tx.query_row(
+            "WITH numbered AS (SELECT part,length(CAST(body AS BLOB)) AS len,
+            row_number() OVER(ORDER BY part) AS expected FROM reply_parts WHERE run_id=?)
+            SELECT COALESCE(MAX(part),0), COALESCE(SUM(len),0)+2*MAX(COUNT(*)-1,0)
+            FROM numbered WHERE part=expected",
+            [&receipt.run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(err)?
+    };
+    continuation::update_progress(&tx, receipt, cursor, prefix_bytes, complete)?;
     tx.commit().map_err(err)?;
-    Ok(finals == 1 && first == Some(1) && last.map(u32::from) == Some(count))
+    Ok(complete)
 }
 // A terminal fragment on its own is insufficient when earlier parts
 // are missing. Use the same completion rule for selection and resume.
@@ -335,12 +366,26 @@ fn has_table(db: &Connection, table: &str) -> Result<bool, Failure> {
     .map_err(err)
 }
 
+// Earlier releases have no per-profile checkpoints. These rows retain
+// their original thread + session scope. New rows must match the profile.
+fn checkpoints(db: &Connection) -> Result<&'static str, Failure> {
+    Ok(
+        if has_table(db, "reply_checkpoints")? && has_table(db, "message_nodes")? {
+            "(SELECT p.root_run_id,p.updated,p.status,n.profile FROM reply_checkpoints p
+          JOIN message_nodes n ON n.run_id=p.root_run_id AND n.role='user')"
+        } else {
+            "(SELECT NULL AS root_run_id,NULL AS updated,NULL AS status,NULL AS profile WHERE 0)"
+        },
+    )
+}
+
 /// The shared terminal marker may have moved to a different session since
 /// the submit. Retain uncertainty until that session's own reply is complete.
 pub(crate) fn unresolved(
     path: &Path,
     session: &str,
     marker: Option<&Correlation>,
+    profile: &str,
 ) -> Result<bool, Failure> {
     if !path.exists() {
         return Ok(marker.is_some());
@@ -350,6 +395,7 @@ pub(crate) fn unresolved(
         return Ok(marker.is_some());
     }
     let archived = archived(&db)?;
+    let checkpoints = checkpoints(&db)?;
     let pending = if has_table(&db, "dispatched")? {
         "EXISTS(SELECT 1 FROM dispatched d WHERE d.run_id=r.run_id)"
     } else {
@@ -359,13 +405,15 @@ pub(crate) fn unresolved(
         &format!(
         "SELECT EXISTS(SELECT 1 FROM receipts r JOIN receipt_session_scopes s ON r.run_id=s.run_id
          LEFT JOIN {archived} u ON u.run_id=r.run_id
-         WHERE s.session_id=?1 AND ((r.head=?2 AND r.tail=?3) OR
-          ((u.saved>=?4 OR (r.created>=?4 AND {pending})) AND {INCOMPLETE})))"),
+         LEFT JOIN {checkpoints} cp ON cp.root_run_id=r.run_id
+         WHERE s.session_id=?1 AND (cp.root_run_id IS NULL OR (cp.profile=?5 AND cp.status NOT IN ('superseded','cancelled','tool')))
+           AND ((r.head=?2 AND r.tail=?3) OR
+          ((u.saved>=?4 OR ((r.created>=?4 OR cp.updated>=?4) AND {pending})) AND {INCOMPLETE})))"),
         params![
             session,
             marker.map(|m| &m.head),
             marker.map(|m| &m.tail),
-            now() - RETENTION
+            now() - RETENTION,profile
         ],
         |r| r.get(0),
     )
@@ -373,6 +421,14 @@ pub(crate) fn unresolved(
 }
 
 pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Part>)>, Failure> {
+    recover_scoped(receipt, exact, None)
+}
+
+pub(crate) fn recover_scoped(
+    receipt: &Receipt,
+    exact: bool,
+    profile: Option<&str>,
+) -> Result<Option<(Receipt, Vec<Part>)>, Failure> {
     if !receipt.journal.exists() {
         return Ok(None);
     }
@@ -394,14 +450,18 @@ pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Pa
     };
     let active = active_marker(receipt)?;
     let archived = archived(&db)?;
+    let checkpoints = checkpoints(&db)?;
     // All interpolated table names and predicates are fixed schema constants.
     let sql = format!(
         "SELECT r.run_id,r.head,r.tail,s.session_id
         FROM receipts r LEFT JOIN {scope} s ON s.run_id=r.run_id
         LEFT JOIN {sent} d ON d.run_id=r.run_id
         LEFT JOIN {archived} u ON u.run_id=r.run_id
+        LEFT JOIN {checkpoints} cp ON cp.root_run_id=r.run_id
         WHERE r.thread_id=?1 AND s.session_id IS ?3
-          AND (r.created>=?2 OR u.saved>=?2 OR (r.head=?6 AND r.tail=?7))
+          AND (cp.root_run_id IS NULL OR ((?8 IS NULL OR cp.profile=?8)
+              AND (?4 OR cp.status NOT IN ('superseded','cancelled','tool'))))
+          AND (r.created>=?2 OR cp.updated>=?2 OR u.saved>=?2 OR (r.head=?6 AND r.tail=?7))
           AND (?4=0 OR r.run_id=?5)
           AND (?4 OR u.saved>=?2 OR (r.head=?6 AND r.tail=?7) OR d.run_id IS NOT NULL
                OR EXISTS(SELECT 1 FROM reply_parts p WHERE p.run_id=r.run_id))
@@ -419,7 +479,8 @@ pub fn recover(receipt: &Receipt, exact: bool) -> Result<Option<(Receipt, Vec<Pa
                 exact,
                 receipt.run,
                 active.as_ref().map(|c| &c.head),
-                active.as_ref().map(|c| &c.tail)
+                active.as_ref().map(|c| &c.tail),
+                profile
             ],
             |r| {
                 Ok((

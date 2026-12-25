@@ -283,9 +283,13 @@ fn run() -> Outcome {
             Ok(p) => p,
             Err(e) => return Outcome::Error(e.message.to_string()),
         };
+        let limits = match dots_acp::continuity::Limits::from_env() {
+            Ok(l) => l,
+            Err(e) => return Outcome::Error(e.into()),
+        };
         println!(
             "{}",
-            json!({"version":env!("CARGO_PKG_VERSION"),"platform_supported":cfg!(target_os="macos"),"native_cli_present":auth::native_present(&cli),"terminal_dependency_present":true,"t3_store_present":database.is_file(),"dot_authentication":"unverified","release_status":dots_acp::RELEASE_STATUS,"transport_timeouts_s":{"turn":policy.hard_limit.as_secs(),"idle_without_final":policy.idle_without_final.as_secs(),"unknown_without_progress":policy.unknown_without_progress.as_secs()}})
+            json!({"max_reply_bytes":limits.max_reply_bytes,"auto_continue_max_rounds":limits.auto_continue_max_rounds,"input_chunk_chars":limits.input_chunk_chars,"version":env!("CARGO_PKG_VERSION"),"platform_supported":cfg!(target_os="macos"),"native_cli_present":auth::native_present(&cli),"terminal_dependency_present":true,"t3_store_present":database.is_file(),"dot_authentication":"unverified","release_status":dots_acp::RELEASE_STATUS,"transport_timeouts_s":{"turn":policy.hard_limit.as_secs(),"idle_without_final":policy.idle_without_final.as_secs(),"unknown_without_progress":policy.unknown_without_progress.as_secs()}})
         );
         return Outcome::Ok;
     }

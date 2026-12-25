@@ -263,7 +263,7 @@ fn check_size(final_size: usize) {
         &Part {
             index: Some(1),
             final_part: false,
-            body: "a".repeat(63980),
+            body: "a".repeat(dots_acp::framing::MAX_REPLY_BYTES - 20),
         },
     )
     .unwrap();
@@ -291,7 +291,7 @@ fn check_size(final_size: usize) {
     let count: i32 = sql
         .query_row("select count(*) from reply_parts", [], |r| r.get(0))
         .unwrap();
-    println!("OBS combined_bytes={} result={result:?} marker={marked} unresolved={unresolved} persisted={count} responses={}",63982+final_size,responses.len());
+    println!("OBS combined_bytes={} result={result:?} marker={marked} unresolved={unresolved} persisted={count} responses={}",dots_acp::framing::MAX_REPLY_BYTES - 18 + final_size,responses.len());
     if final_size == 18 {
         assert!(result.is_ok() && !marked && !unresolved && count == 2 && responses.len() == 1);
     } else {
@@ -498,7 +498,11 @@ fn after_readback_failure(inject: bool) {
         fs::write(root.join("inject"), "yes").unwrap();
     }
     let (sent, res, msg) = invoke(&e, root, S, "first");
-    assert!(sent && res.is_err() && msg.is_empty());
+    assert!(
+        sent && res.is_err() && msg.is_empty(),
+        "sent={sent} result={res:?} reply count={}",
+        msg.len()
+    );
     assert!(root.join("entered").exists() && root.join("attempted_readback").exists());
     assert!(e.unresolved_delivery(S));
     let journal = Connection::open(state.journal()).unwrap();
@@ -646,7 +650,11 @@ fn multibyte_limit_rolls_back_whole_recovery_batch() {
         final_part: i == 3,
         body,
     };
-    receipt::record(&r, &chunk(1, "a".repeat(63990))).unwrap();
+    receipt::record(
+        &r,
+        &chunk(1, "a".repeat(dots_acp::framing::MAX_REPLY_BYTES - 10)),
+    )
+    .unwrap();
     assert!(receipt::record_batch(&r, &[chunk(2, "字".into()), chunk(3, "字x".into())]).is_err());
     assert_eq!(receipt::recover(&r, true).unwrap().unwrap().1.len(), 1);
     assert!(receipt::record_batch(&r, &[chunk(2, "字".into()), chunk(3, "字".into())]).unwrap());

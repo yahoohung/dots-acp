@@ -1,5 +1,99 @@
 # Dots ACP compatibility
 
+## Rust 0.6.0
+
+The native reply frame now asks the dot to perform the work itself,
+including local file edits, and to stop if it would need a separate
+ChatGPT or Codex task. This adds no ACP capability or permission.
+Client messages, persisted input, and read-only replay keep their original
+content. Staged input still requires an exact acknowledgement on each
+intermediate piece.
+
+ACP v1 preserves the paragraph boundary when `dots continue` returns the
+next part of a reply, including a late FINAL collected without sending a
+new request. The first answer after an input upload starts without an
+extra separator. Replaying an older rc.1 conversation can restore the
+missing separator between chunks with the same reply and parent IDs.
+
+Version 0.6.0 keeps ACP v1 as the default and T3 route. The v2 preview
+uses the reverse-DNS metadata key `io.github.yahoohung/dotsCli` for
+message links and unconfirmed delivery, following ACP-META-204. The v1
+key remains `dotsCli`. Clients can read `nodeId` and `parentNodeId`
+from the relevant object in `params.update._meta`. Legacy history entries
+retain their original payload and can lack these fields.
+
+The pinned TCK ran against the offline fixture for v0.6.0.
+It reported zero failures across all four tiers. The numbers below
+count requirements, with conditional skips shown separately.
+
+| Version | Mandatory pass / skip | Capability pass / skip | Advisory pass / skip | Informational pass / skip |
+| --- | ---: | ---: | ---: | ---: |
+| v1 | 41 / 0 | 8 / 59 | 20 / 33 | 4 / 1 |
+| v2 preview | 30 / 4 | 88 / 123 | 39 / 47 | 5 / 5 |
+
+The v2 fixture advertised no authentication methods and made no qualifying
+agent-initiated request. Those conditions skipped `ACP-AUTH-001`,
+`ACP-AUTH-006`, `ACP-AUTH-206` and `ACP-JSONRPC-202`. The v2 metadata
+check `ACP-META-204` passed. The pins are the same as the 0.5.1 checks
+below. This evidence covers protocol behavior with a synthetic backend.
+Native draft checks stop before submission. Separate live ACP v1 trials
+on rc.1 covered interleaved recall and staged input acknowledgements.
+On rc.2, a controlled MORE followed by manual continuation produced
+72 records. The live chunks, reloaded reply and recovered body matched
+byte for byte. On rc.3, a plain ACP v1 request through the packaged adapter
+changed one line in a temporary local file. The final reply returned a
+value present only in the file. The resulting file matched the expected
+bytes and loading the session made no new native submission.
+
+A second rc.3 trial sent 64,628 characters in one ACP v1 request. Three
+input pieces and two automatic continuations produced all nine expected
+markers in order. The three reply parts shared one node and replayed
+with the same paragraph breaks. Neither test prompt included a request
+to avoid delegation.
+
+### Release verification
+
+The public v0.6.0 source passed 271 offline tests with 5 ignored by default.
+The optional daily usage and CLI suites passed 11 tests. LLVM line coverage
+was 95.31% for the ACP v1 scope and 95.39% for the v2 scope. Across all
+Rust source files it was 88.17%. See the [scope definitions](rust/TESTING-TDD.md#1-coverage-targets-enforced-gate).
+
+Both signed macOS executables passed protocol negotiation, restart, and
+two-conversation replay checks with long Unicode messages. The Intel build
+ran under Rosetta on Apple silicon. Four additional native CLI checks
+covered startup, text drafts, attachments, and message links without
+sending a prompt. The live measurements below used the release candidate.
+
+### Live file and conversation tests
+
+The final release uses the same Rust runtime source as the tested release candidate.
+
+The packaged `0.6.0-rc.3` adapter passed all 18 ACP v1 turns with the native Dot CLI.
+The run used `DOTS_ACP_AUTO_CONTINUE_MAX_ROUNDS=2` and
+`DOTS_ACP_INPUT_CHUNK_CHARS=22400`. It took 27 native submissions to process
+195,230 input characters.
+
+- Two conversations alternated six single-line edits and four recall requests.
+  All 36 message nodes kept their parent links within their own conversation.
+- Four long inputs arrived in 11 pieces. One reply continued twice.
+- Four regional reports matched the expected totals from a 2,000-row CSV.
+  The original CSV remained byte-for-byte identical.
+
+The 42 account readings covered a 60-second idle baseline, the test, and
+five minutes after the last turn. The displayed weekly allowance and account
+token counters stayed unchanged. No concurrent Codex jobs or increases in
+local Codex token counters were observed. The weekly meter reports whole
+percentages, and later updates are possible. These readings cannot establish
+per-request charges or how the provider routed a task.
+
+The [offline acceptance tests](rust/tests/v06_acceptance_standard.rs) exercise
+the same scenarios using a simulated CLI. They check adapter behavior.
+They cannot verify native memory isolation, account usage, or client rendering.
+See the [release criteria](rust/TESTING-TDD.md#4-release-acceptance-standard-v060).
+
+See [long messages and conversation links](rust/README.md#long-messages-and-conversation-links-in-060)
+for recovery commands, opt-in limits, persistence and rollback.
+
 ## Rust 0.5.1
 
 The default standalone server runs **stable ACP v1** (`protocolVersion == 1`)
@@ -45,7 +139,7 @@ The remote Dot room shares memory across logical sessions.
   and its logical session, preserves FINAL fragments with gaps until complete,
   and preserves interleaved image/text order.
 
-## Reproducible protocol & coverage tests
+## Reproducible protocol & coverage tests for 0.5.1
 
 The official [ACP TCK](https://agentclientprotocol.com/libraries/testing)
 at revision `9ac481c8f418471fe53cc3305990cba219f8345c` uses schema

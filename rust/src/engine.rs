@@ -1,5 +1,6 @@
 //! Native provider execution. No workflow, switching or model-level fallback.
 
+mod logical;
 use crate::{
     auth::NativeAuth,
     framing::Part,
@@ -40,6 +41,21 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn has_remote_work(&self) -> bool {
         false
+    }
+    /// Link the committed ACP input to native framing, including any MCP rounds.
+    fn execute_linked(
+        &self,
+        execution: Execution<'_>,
+        _nodes: Option<&crate::continuity::NodePair>,
+        emit: &mut dyn FnMut(Part),
+    ) -> Result<Option<String>, String> {
+        self.execute(execution, emit)
+    }
+    fn saved_reply(&self, _session: &str) -> Result<Option<crate::continuity::SavedReply>, String> {
+        Ok(None)
+    }
+    fn paused_nodes(&self, _session: &str) -> Result<Option<crate::continuity::NodePair>, String> {
+        Ok(None)
     }
     fn execute(
         &self,
@@ -116,7 +132,9 @@ impl NativeEngine {
         cancel: &AtomicBool,
         exact: bool,
     ) -> Result<Option<String>, String> {
-        let Some((original, mut recorded)) = receipt::recover(request, exact)? else {
+        let Some((original, mut recorded)) =
+            crate::journal::recover_scoped(request, exact, Some(&self.profile()))?
+        else {
             if !exact
                 && self
                     .transport
@@ -128,6 +146,15 @@ impl NativeEngine {
             }
             return Ok((!exact).then(||"Dot reply status unknown: no recoverable request was recorded in this session. Nothing was resent.".into()));
         };
+        let checkpoint = crate::journal::lookup(&original)?;
+        if let Some(cp) = &checkpoint {
+            if cp.status == "conflict" {
+                return Err("Conflicting reply evidence. Nothing was resent.".into());
+            }
+            if cp.is_input() {
+                return Err("Input ACK unconfirmed. Use dots continue to check the staged input. Nothing was resent.".into());
+            }
+        }
         let mut added = Vec::new();
         if recovery::complete(&recorded) {
             // A crash may have occurred after committing FINAL but before
@@ -137,30 +164,38 @@ impl NativeEngine {
                 .map_err(|failure| failure.message.to_string())?;
         } else {
             self.transport
-                .readback_with(cwd, &original, cancel, |snapshot| {
-                    let mut normalized = snapshot.to_vec();
-                    for part in &mut normalized {
-                        if part.final_part {
-                            if let Some(c) = original.correlation.as_ref() {
-                                part.body = split_suggestion(&part.body, &c.head).0;
+                .readback_with(
+                    cwd,
+                    &original,
+                    cancel,
+                    |snapshot| {
+                        let mut normalized = snapshot.to_vec();
+                        for part in &mut normalized {
+                            if part.final_part {
+                                if let Some(c) = original.correlation.as_ref() {
+                                    part.body = split_suggestion(&part.body, &c.head).0;
+                                }
                             }
                         }
-                    }
-                    // Commit the complete snapshot or nothing; do not clear
-                    // the active marker before durable, validated evidence.
-                    let complete = receipt::record_batch(&original, &normalized).map_err(|_| {
-                        Failure::after(
-                            "Could not persist coherent recovered reply; delivery unconfirmed.",
-                        )
-                    })?;
-                    for part in normalized {
-                        if !recorded.iter().any(|saved| saved.index == part.index) {
-                            added.push(part.clone());
-                            recorded.push(part);
+                        // Commit the complete snapshot or nothing; do not clear
+                        // the active marker before durable, validated evidence.
+                        let complete = receipt::record_batch(&original, &normalized)
+                            .map_err(logical::record_error)?;
+                        for part in normalized {
+                            if !recorded.iter().any(|saved| saved.index == part.index) {
+                                added.push(part.clone());
+                                recorded.push(part);
+                            }
                         }
-                    }
-                    Ok(complete)
-                })
+                        Ok(complete)
+                    },
+                    |failure| {
+                        if checkpoint.is_some() {
+                            logical::readback_failure(&original, failure)?;
+                        }
+                        Ok(())
+                    },
+                )
                 .map_err(|failure| failure.message.to_string())?;
         }
         recorded.sort_by_key(|part| part.index);
@@ -226,8 +261,13 @@ impl Backend for NativeEngine {
         let Ok(marker) = self.store.state.checked_active() else {
             return true;
         };
-        crate::journal::unresolved(&self.store.state.journal(), session, marker.as_ref())
-            .unwrap_or(true)
+        crate::journal::unresolved(
+            &self.store.state.journal(),
+            session,
+            marker.as_ref(),
+            &self.profile(),
+        )
+        .unwrap_or(true)
     }
     fn has_remote_work(&self) -> bool {
         true
@@ -257,6 +297,24 @@ impl Backend for NativeEngine {
         execution: Execution<'_>,
         emit: &mut dyn FnMut(Part),
     ) -> Result<Option<String>, String> {
+        self.execute_linked(execution, None, emit)
+    }
+    fn saved_reply(&self, session: &str) -> Result<Option<crate::continuity::SavedReply>, String> {
+        crate::journal::saved_reply(&self.store.state.journal(), session, &self.profile())
+    }
+    fn paused_nodes(&self, session: &str) -> Result<Option<crate::continuity::NodePair>, String> {
+        Ok(
+            crate::journal::pending(&self.store.state.journal(), session, &self.profile(), None)?
+                .map(|cp| cp.nodes),
+        )
+    }
+    fn execute_linked(
+        &self,
+        execution: Execution<'_>,
+        nodes: Option<&crate::continuity::NodePair>,
+        emit: &mut dyn FnMut(Part),
+    ) -> Result<Option<String>, String> {
+        crate::transport::TransportPolicy::from_env().map_err(|e| e.message)?;
         let Execution {
             session,
             cwd,
@@ -307,27 +365,19 @@ impl Backend for NativeEngine {
             }
             return Ok(None);
         }
-        // Materialize only already verified attachment bytes in an owner-private temporary directory.
-        let dir = tempfile::tempdir_in(&self.store.state.root)
-            .map_err(|_| "Unable to stage attachments; nothing was sent.")?;
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for (i, image) in prompt.images.iter().enumerate() {
-            let suffix = if image.mime == "image/png" {
-                "png"
-            } else {
-                "jpg"
+        if logical {
+            let request = Execution {
+                session,
+                cwd,
+                prompt,
+                logical,
+                suggest,
+                cancel,
+                dispatch,
             };
-            let path = dir.path().join(format!("{i}.{suffix}"));
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(|_| "Unable to stage attachments; nothing was sent.")?;
-            f.write_all(&image.bytes)
-                .map_err(|_| "Unable to stage attachments; nothing was sent.")?;
-            paths.push(path);
+            return logical::Conversation::new(self, &receipt, request, emit)?.execute(nodes);
         }
+        let (_staged, paths) = logical::stage_images(&self.store.state.root, &prompt.images)?;
         let mut suggestion = None;
         let mut total = 0usize;
         let response = self.transport.send(
@@ -341,6 +391,7 @@ impl Backend for NativeEngine {
                 dispatch,
             },
             || {
+                logical::verify_attachments(self,&receipt,&paths,&prompt.images)?;
                 if !self.t3_compat {
                     return Ok(receipt.body.clone());
                 }
@@ -370,7 +421,7 @@ impl Backend for NativeEngine {
                     }
                 }
                 total += part.body.len() + if total > 0 { 2 } else { 0 };
-                if total > crate::framing::MAX_REPLY_BYTES {
+                if total > crate::continuity::reply_limit() {
                     return Err(Failure {
                         code: 46,
                         message: "Dots reply exceeded the transport limit.",

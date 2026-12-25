@@ -1,12 +1,12 @@
 #!/bin/sh
 # Install the signed macOS release in a user-owned directory.
 set -eu
-version=0.5.1
+version=0.6.0
 dest=${DOTS_ACP_INSTALL_DIR:-"$HOME/.local/bin"}
 [ "$(uname -s)" = Darwin ] || { echo "macOS required" >&2; exit 1; }
 case "$(uname -m)" in
-  arm64|aarch64) arch=aarch64; digest=bcd6d6493ae20f55a290f82f4f192271945af15c2e19931ffc2a0a12dc74e8fa ;;
-  x86_64) arch=x86_64; digest=613500276e5eab63549ffadc97c5eb405a86a5cfc47b0d7a39aea8b240c6973b ;;
+  arm64|aarch64) arch=aarch64; digest=249d3d21ab185c5ec80013a1f9ab55f9673b480b776c7a14bad26c87eb15944b ;;
+  x86_64) arch=x86_64; digest=5e3c625b200ef7ede363b69a71f32daa95a2c1c18335c088c16061dc0bd8eac3 ;;
   *) echo "Unsupported Mac architecture" >&2; exit 1 ;;
 esac
 archive="dots-acp-$version-darwin-$arch.tar.gz"

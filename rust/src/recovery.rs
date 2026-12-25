@@ -30,7 +30,7 @@ pub(crate) fn render(parts: &[Part]) -> Result<String, String> {
             .len()
             .saturating_add(if seen_body { 2 } else { 0 });
         bytes = bytes.saturating_add(added);
-        if bytes > crate::framing::MAX_REPLY_BYTES {
+        if bytes > crate::continuity::reply_limit() {
             return Err(
                 "Recovered reply exceeds the transport limit; original receipt preserved.".into(),
             );

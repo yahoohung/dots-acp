@@ -2,6 +2,7 @@
 //! No native account access, model execution, or provider routing here.
 //! The ACP handler must validate client authorization before inserting input.
 use crate::{
+    continuity::NodePair,
     prompt,
     state::{private_open, State},
 };
@@ -59,6 +60,7 @@ pub struct ListedSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
+    pub(crate) link: Option<Value>,
     pub role: String,
     pub content: Value,
 }
@@ -86,7 +88,10 @@ impl History {
                 "acp-v2-history.sqlite"
             }),
         };
-        let db = h.connect()?;
+        let mut connection = h.connect()?;
+        let db = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
         db.execute_batch(SCHEMA).map_err(err)?;
         let mut stmt = db.prepare("PRAGMA table_info(sessions)").map_err(err)?;
         let cols: Vec<String> = stmt
@@ -106,6 +111,30 @@ impl History {
             )
             .map_err(err)?;
         }
+        for name in [
+            "node_id",
+            "parent_node_id",
+            "reply_node_id",
+            "reply_parent_id",
+        ] {
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name=?)",
+                    [name],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if !exists {
+                db.execute(&format!("ALTER TABLE messages ADD COLUMN {name} TEXT"), [])
+                    .map_err(err)?;
+            }
+        }
+        db.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS message_node ON messages(node_id);
+                          CREATE INDEX IF NOT EXISTS planned_reply ON messages(reply_node_id);",
+        )
+        .map_err(err)?;
+        db.commit().map_err(err)?;
         Ok(h)
     }
     fn connect(&self) -> Result<Connection, String> {
@@ -272,15 +301,16 @@ impl History {
         key: Option<&str>,
         content: &Value,
     ) -> Result<Input, String> {
-        self.insert_with_state(session, key, content, "queued")
+        self.insert_with_state(session, key, content, "queued", None)
     }
     pub(crate) fn start(
         &self,
         session: &str,
         key: Option<&str>,
         content: &Value,
+        resume: Option<&NodePair>,
     ) -> Result<Input, String> {
-        self.insert_with_state(session, key, content, "dispatching")
+        self.insert_with_state(session, key, content, "dispatching", resume)
     }
     fn insert_with_state(
         &self,
@@ -288,11 +318,12 @@ impl History {
         key: Option<&str>,
         content: &Value,
         delivery: &str,
+        resume: Option<&NodePair>,
     ) -> Result<Input, String> {
         if key.is_some_and(|k| k.is_empty() || k.chars().count() > 255) {
             return Err("Invalid idempotency key".into());
         }
-        prompt::extract(content).map_err(str::to_owned)?;
+        let prompt = prompt::extract(content).map_err(str::to_owned)?;
         let body = serde_json::to_string(content).map_err(err)?;
         if body.len() > prompt::MAX_RPC {
             return Err("ACP prompt too large".into());
@@ -336,17 +367,73 @@ impl History {
             }
         }
         let id = new_id();
-        tx.execute(
-            "INSERT INTO messages(session,id,key,role,content,delivery) VALUES(?,?,?,'user',?,?)",
-            params![session, id, key, body, delivery],
+        let parent = if let Some(prior) = resume {
+            Some(prior.reply.clone())
+        } else {
+            Self::head(&tx, session)?
+        };
+        let pair = NodePair::fresh(
+            &tx,
+            parent,
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE node_id=?1 OR reply_node_id=?1)",
         )
         .map_err(err)?;
+        let reply = resume.unwrap_or(&pair);
+        let recovery = prompt.text.trim().eq_ignore_ascii_case("dots recover");
+        tx.execute(
+            "INSERT INTO messages(session,id,key,role,content,delivery,node_id,parent_node_id,reply_node_id,reply_parent_id)
+             VALUES(?,?,?,'user',?,?,?,?,?,?)",
+            params![session,id,key,body,delivery,pair.user,pair.parent,reply.reply,(!recovery).then_some(&reply.user)],
+        ).map_err(err)?;
         let position = tx.last_insert_rowid();
         tx.commit().map_err(err)?;
         Ok(Input {
             message_id: id,
             position,
             content: content.clone(),
+        })
+    }
+    fn head(tx: &Connection, session: &str) -> Result<Option<String>, String> {
+        tx.query_row("SELECT node_id FROM messages WHERE session=? AND role='agent' AND delivery='finished' AND node_id IS NOT NULL ORDER BY position DESC LIMIT 1",[session],|r|r.get(0)).optional().map_err(err)
+    }
+    pub(crate) fn nodes(&self, id: &str) -> Result<NodePair, String> {
+        self.connect()?
+            .query_row(
+                "SELECT node_id,parent_node_id,reply_node_id FROM messages WHERE id=?",
+                [id],
+                |r| {
+                    Ok(NodePair {
+                        user: r.get(0)?,
+                        parent: r.get(1)?,
+                        reply: r.get(2)?,
+                    })
+                },
+            )
+            .map_err(err)
+    }
+    pub(crate) fn link(&self, id: &str) -> Result<Option<Value>, String> {
+        self.connect()?
+            .query_row(
+                "SELECT node_id,parent_node_id FROM messages WHERE id=?",
+                [id],
+                |r| {
+                    let node: Option<String> = r.get(0)?;
+                    let parent: Option<String> = r.get(1)?;
+                    Ok(node.map(|n| serde_json::json!({"nodeId":n,"parentNodeId":parent})))
+                },
+            )
+            .map_err(err)
+    }
+    pub(crate) fn prefix(&self, sid: &str, input: &str) -> Result<String, String> {
+        let content:Option<String>=self.connect()?.query_row(
+            "SELECT a.content FROM messages u JOIN messages a ON a.session=u.session AND a.node_id=u.reply_node_id
+             WHERE u.session=? AND u.id=? AND a.role='agent' AND a.delivery='partial'",params![sid,input],|r|r.get(0)).optional().map_err(err)?;
+        Ok(match content {
+            Some(v) => serde_json::from_str::<Value>(&v).map_err(err)?[0]["text"]
+                .as_str()
+                .ok_or("Invalid partial response")?
+                .to_owned(),
+            None => String::new(),
         })
     }
     /// Claim the earliest queued message for execution. Commit the uncertain
@@ -372,8 +459,8 @@ impl History {
         }
         let Some((id,position,body))=tx.query_row("SELECT id,position,content FROM messages WHERE session=? AND delivery='queued' ORDER BY position LIMIT 1",[session],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional().map_err(err)? else {return Ok(None)};
         tx.execute(
-            "UPDATE messages SET delivery='dispatching' WHERE id=?",
-            [&id],
+            "UPDATE messages SET delivery='dispatching',parent_node_id=? WHERE id=?",
+            params![Self::head(&tx, session)?, id],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
@@ -390,19 +477,41 @@ impl History {
         input: &str,
         content: &Value,
     ) -> Result<String, String> {
+        self.store_reply(session, input, content, true)
+    }
+    pub(crate) fn store_reply(
+        &self,
+        session: &str,
+        input: &str,
+        content: &Value,
+        complete: bool,
+    ) -> Result<String, String> {
         let body = serde_json::to_string(content).map_err(err)?;
         let mut db = self.connect()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
-        let changed=tx.execute("UPDATE messages SET delivery='finished' WHERE session=? AND id=? AND delivery IN ('dispatching','running','unknown')",params![session,input]).map_err(err)?;
-        if changed != 1 {
-            return Err("No matching unresolved native dispatch".into());
+        let (node,parent,owner):(Option<String>,Option<String>,Option<String>)=tx.query_row(
+            "SELECT reply_node_id,reply_parent_id,node_id FROM messages WHERE session=? AND id=? AND role='user' AND delivery IN ('dispatching','running','unknown')",
+            params![session,input],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?.ok_or("No matching unresolved native dispatch")?;
+        if complete {
+            tx.execute("UPDATE messages SET delivery='finished' WHERE session=? AND (id=? OR (node_id=? AND delivery='unknown'))",
+                params![session,input,parent]).map_err(err)?;
         }
+        let status = if !complete {
+            "partial"
+        } else if parent.is_none() && owner.is_some() {
+            "local"
+        } else {
+            "finished"
+        };
         let id = new_id();
-        tx.execute("INSERT INTO messages(session,id,role,content,delivery) VALUES(?,?,'agent',?,'finished')",params![session,id,body]).map_err(err)?;
+        let saved=tx.query_row("INSERT INTO messages(session,id,role,content,delivery,node_id,parent_node_id) VALUES(?,?,'agent',?,?,?,?)
+          ON CONFLICT(node_id) DO UPDATE SET content=excluded.content,delivery=excluded.delivery
+          WHERE messages.session=excluded.session AND messages.role='agent' AND messages.delivery='partial' AND messages.parent_node_id=excluded.parent_node_id
+          RETURNING id",params![session,id,body,status,node,parent.or(owner)],|r|r.get(0)).map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(id)
+        Ok(saved)
     }
     /// Mark only a pre-dispatch cancellation as local certainty. Once a
     /// native write may have occurred, do not report remote stop.
@@ -451,7 +560,7 @@ impl History {
             return Ok((state, vec![]));
         }
         let mut stmt = db
-            .prepare("SELECT id,role,content FROM messages WHERE session=? ORDER BY position")
+            .prepare("SELECT id,role,content,node_id,parent_node_id FROM messages WHERE session=? ORDER BY position")
             .map_err(err)?;
         let mut entries = Vec::new();
         for row in stmt
@@ -460,17 +569,55 @@ impl History {
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
                 ))
             })
             .map_err(err)?
         {
-            let (id, role, content) = row.map_err(err)?;
+            let (id, role, content, node, parent) = row.map_err(err)?;
             entries.push(Entry {
                 id,
                 role,
+                link: node.map(|id| serde_json::json!({"nodeId":id,"parentNodeId":parent})),
                 content: serde_json::from_str(&content).map_err(err)?,
             });
         }
         Ok((state, entries))
+    }
+}
+
+impl History {
+    /// A native FINAL can commit just before a process loses its ACP write.
+    /// Bind repairs to the original input and retain an existing message ID.
+    pub(crate) fn reconcile(
+        &self,
+        sid: &str,
+        saved: &crate::continuity::SavedReply,
+    ) -> Result<(), String> {
+        let n = &saved.nodes;
+        let input:Option<String>=self.connect()?.query_row("SELECT id FROM messages WHERE session=?
+            AND node_id=? AND reply_node_id=? AND role='user' AND delivery IN ('dispatching','running','unknown')",
+            params![sid,n.user,n.reply],|r|r.get(0)).optional().map_err(err)?;
+        let Some(input) = input else { return Ok(()) };
+        let old = self.prefix(sid, &input)?;
+        let text = saved.parts.join("\n\n");
+        if !old.is_empty()
+            && old != text
+            && !text
+                .strip_prefix(&old)
+                .is_some_and(|rest| rest.starts_with("\n\n"))
+        {
+            return Err("Stored ACP response conflicts with the native receipt.".into());
+        }
+        if text != old || saved.complete {
+            self.store_reply(
+                sid,
+                &input,
+                &serde_json::json!([{"type":"text","text":text}]),
+                saved.complete,
+            )?;
+        }
+        Ok(())
     }
 }

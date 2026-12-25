@@ -75,11 +75,11 @@ fn owner_digest(message: &Value) -> [u8; 32] {
     ]);
     Sha256::digest(relevant.to_string().as_bytes()).into()
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Authorization {
     session: String,
     source_run: String,
-    message_id: String,
+    pub(crate) message_id: String,
     thread: String,
     payload_sha: [u8; 32],
     handoff: bool,
@@ -154,6 +154,46 @@ impl Store {
         }
         Ok(())
     }
+    /// A later control message authorizes resuming the original bytes only.
+    /// The original run may have ended, but its owner, text and declared
+    /// attachment bytes must still be exactly the verified input.
+    pub(crate) fn verify_saved(
+        &self,
+        receipt: &Receipt,
+        original: &Authorization,
+        images: &[crate::prompt::Image],
+    ) -> Result<(), Failure> {
+        let active = receipt
+            .authorization
+            .as_ref()
+            .ok_or("Missing continuation owner.")?;
+        if original.session != active.session || original.thread != active.thread {
+            return Err("Staged input owner changed.".into());
+        }
+        let db = read_db(&self.database)?;
+        let payload: String = db
+            .query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_messages
+            WHERE role='user' AND thread_id=? AND run_id=? AND message_id=?",
+                params![original.thread, original.source_run, original.message_id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let msg: Value = serde_json::from_str(&payload).map_err(err)?;
+        if !direct_owner(&msg) || owner_digest(&msg) != original.payload_sha {
+            return Err("Staged input owner changed.".into());
+        }
+        let attachments = msg["attachments"]
+            .as_array()
+            .map_or(&[][..], |v| v.as_slice());
+        let dir = self
+            .database
+            .parent()
+            .ok_or("Invalid T3 database")?
+            .join("attachments");
+        verify_images(attachments, images, &dir)?;
+        Ok(())
+    }
     /// Relay earlier owner text from this exact T3 run as quoted context,
     /// never as separate operations. This covers superseded messages which
     /// never acquired a receipt or never reached the native Dot.
@@ -173,9 +213,13 @@ impl Store {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .map_err(err)?;
-        let mut context = Vec::new();
+        const PREFIX: &str = "[T3 earlier owner messages, context only; do not replay: ";
+        const OMIT: &str =
+            "[...earlier same-run context truncated (prior attachments omitted)...]\n";
+        let mut context = std::collections::VecDeque::<String>::new();
+        let mut truncated = false;
         let mut found = false;
-        let mut size = 0usize;
+        let mut size = PREFIX.len() + "]\n\n".len() + 2;
         for row in rows {
             let (id, payload) = row.map_err(err)?;
             if id == auth.message_id {
@@ -195,27 +239,30 @@ impl Store {
                 } else {
                     json!({"text":text})
                 };
-                size = size.saturating_add(item.to_string().len());
-                if size > 64000 {
-                    return Err("Prior same-run owner context exceeds the transport limit; nothing was sent.".into());
+                let encoded = item.to_string();
+                size += encoded.len() + usize::from(!context.is_empty());
+                context.push_back(encoded);
+                while size + if truncated { OMIT.len() } else { 0 } > 64_000 {
+                    let Some(removed) = context.pop_front() else {
+                        break;
+                    };
+                    size -= removed.len() + usize::from(!context.is_empty());
+                    truncated = true;
                 }
-                context.push(item);
             }
         }
         if !found {
             return Err("Current T3 owner message missing from its run; nothing was sent.".into());
         }
-        if context.is_empty() {
+        if context.is_empty() && !truncated {
             return Ok(receipt.body.clone());
         }
         // Instructions originating from T3 remain in order, and the current
         // owner message is the only new instruction. No other conversation
         // or provider history is added.
-        Ok(format!(
-            "[T3 earlier owner messages, context only; do not replay: {}]\n\n{}",
-            json!(context),
-            receipt.body
-        ))
+        let omit = if truncated { OMIT } else { "" };
+        let json = context.make_contiguous().join(",");
+        Ok(format!("{omit}{PREFIX}[{json}]]\n\n{}", receipt.body))
     }
     pub fn claim(&self, session: &str, prompt: &Prompt, logical: bool) -> Result<Receipt, Failure> {
         self.claim_cancellable(session, prompt, logical, &AtomicBool::new(false))
@@ -357,6 +404,24 @@ impl Store {
                 journal: self.state.journal(),
                 authorization: Some(authorization),
             };
+            if logical && crate::continuity::control(body) && !attachments.is_empty() {
+                return Err(
+                    "Recovery and continuation require text alone. Nothing was sent.".into(),
+                );
+            }
+            if result.body.trim().eq_ignore_ascii_case("dots continue") && logical {
+                if !attachments.is_empty() || !prompt.images.is_empty() {
+                    return Err(
+                        "dots continue does not accept attachments. Nothing was sent.".into(),
+                    );
+                }
+                if already_sent {
+                    return Err("This T3 message was already attempted. Nothing was resent.".into());
+                }
+                result.session = Some(session.into());
+                self.verify_current(&result)?;
+                return Ok(result);
+            }
             if result.body.trim().eq_ignore_ascii_case("dots recover") && attachments.is_empty() {
                 result.session = logical.then(|| session.to_owned());
                 result.recover = true;
@@ -389,6 +454,13 @@ impl Store {
             journal: self.state.journal(),
             authorization: None,
         };
+        if logical && crate::continuity::control(&result.body) && !prompt.images.is_empty() {
+            return Err("Recovery and continuation require text alone. Nothing was sent.".into());
+        }
+        if result.body.trim().eq_ignore_ascii_case("dots continue") && logical {
+            result.session = Some(session.into());
+            return Ok(result);
+        }
         if result.body.trim().eq_ignore_ascii_case("dots recover") && prompt.images.is_empty() {
             result.session = logical.then(|| session.to_owned());
             result.recover = true;
