@@ -1,21 +1,15 @@
 <h1 align="center">
   <img src="assets/dots-acp.png" alt="" width="80" height="80"><br>
-  Dots
+  Dots — ChatGPT Dots ACP Adapter
 </h1>
 
-> “Work your dot takes on doesn’t currently draw down from your shared ChatGPT and Codex allowance.”
->
-> [OpenAI Help Center · Understanding ChatGPT and Codex shared usage limits](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)
+**Use ChatGPT Dots in [VS Code](#vs-code), [T3 Code](#t3-code), [Zed](#zed), [JetBrains IDEs](#jetbrains-ides) and [other ACP clients](#other-acp-clients).**
 
-**Let your ChatGPT dot write the code without dipping into your 5-hour or weekly Codex allowance.**
+Dots is an open-source, standalone [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) adapter for macOS. It connects your editor to the native Dot CLI through your existing ChatGPT sign-in. Ask your dot to fix a failing test, review a diff or edit local files.
 
-This applies to work your dot handles itself. If it starts a separate ChatGPT or Codex task, [that task still counts](#usage-limits).
-
-**Bring your ChatGPT dot into your favorite code editor.**
-
-Dots ACP connects editors and coding tools that support the [Agent Client Protocol](https://agentclientprotocol.com/) to ChatGPT Dots on macOS. Ask your dot to write a function, fix a bug, or review your changes without leaving your editor.
-
-The bridge runs locally and uses your existing ChatGPT account. It asks your dot to handle each request itself, including local file edits. No OpenAI API key or Rust installation required.
+- **ACP v1 over stdio** by default, with an optional [ACP v2 preview](#acp-v2-preview).
+- **No OpenAI API key or T3 Code installation required.** The prebuilt adapter runs without Rust, Python or Node.js.
+- **Submitted to the [ACP Registry](https://agentclientprotocol.com/get-started/registry).** [Install Dots today](#install) and add it as a local command without waiting for the listing.
 
 <p align="center">
   <a href="https://github.com/yahoohung/dots-acp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yahoohung/dots-acp"></a>
@@ -25,7 +19,9 @@ The bridge runs locally and uses your existing ChatGPT account. It asks your dot
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
-**[Install v0.6.1](#install)** · [Connect your client](#connect-a-client) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Run the tests](#acceptance-test-suite)
+**[Install v0.6.1](#install)** · [Connect your client](#connect-a-client) · [FAQ](#frequently-asked-questions) · [Usage limits](#usage-limits) · [Troubleshooting](#troubleshooting) · [Run the tests](#acceptance-test-suite)
+
+**Reached your Codex limit?** Your dot may still be able to help. [See how shared usage limits work](#usage-limits).
 
 ## Before you start
 
@@ -63,11 +59,13 @@ The Intel build was tested under Rosetta on Apple silicon. It still needs a comp
 
 ## Connect a client
 
-Use an editor or coding tool that lets you add a custom ACP server over stdio. The default setup requires no client-specific flags. If you already use a special integration, see [client options and upgrade notes](CLIENTS.md).
+Dots runs independently of the ACP Registry and T3 Code. In your client, look for **Local ACP command**, **Custom Agent**, or **External Agent**. Clients limited to registry entries need a manual command option or an ACP extension. An MCP server setting alone won’t work.
+
+If you use a remote workspace, check where the client starts agent processes. The executable, ChatGPT app, and sign-in must be available on that Mac. A Linux container can’t run the macOS binary.
 
 ### 1. Check your sign-in
 
-If you already use the native Dot CLI, run this in Terminal to check your setup.
+Run this in Terminal on the Mac that will launch Dots.
 
 ```sh
 "$HOME/.local/bin/dots-acp" doctor
@@ -87,7 +85,7 @@ Add `--isolated-profile` to your client’s arguments. Clients that support ACP 
 
 </details>
 
-### 2. Add a custom ACP server
+### 2. Add Dots to your client
 
 | Setting | Value |
 | --- | --- |
@@ -103,6 +101,92 @@ If your client expects a JSON array, use `[]` or `["--isolated-profile"]`. Keep 
 ```sh
 printf '%s\n' "$HOME/.local/bin/dots-acp"
 ```
+
+Choose your client below. In each JSON example, replace `/absolute/path/to/dots-acp` with the path you copied. If the settings object already exists, add just the `Dots` entry alongside your other agents.
+
+These instructions follow the linked client documentation. The [adapter tests](#supported-features) cover the protocol. Use [the first message](#3-try-a-message) to verify delivery in your editor.
+
+#### T3 Code
+
+1. Open **Settings → Providers → Add provider → Show more → Local ACP command**.
+2. Enter `Dots` as the display name, paste the executable path, and leave arguments empty. For a separate login, add `--isolated-profile` on its own row.
+3. Save the provider and select **Dots** in a new thread.
+
+Existing installations using `--t3-compat` should keep their arguments. See [T3 compatibility mode](CLIENTS.md#t3-code) and [T3 Code’s ACP provider guide](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md).
+
+#### VS Code
+
+Install [ACP Client for VS Code](https://marketplace.visualstudio.com/items?itemName=formulahendry.acp-client) (`formulahendry.acp-client`). This extension requires Node.js 18+ and provides its own chat panel. Open **Preferences: Open User Settings (JSON)** from the Command Palette and merge in these settings.
+
+```json
+{
+  "acp.agents": {
+    "Dots": {
+      "command": "/absolute/path/to/dots-acp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
+```
+
+Open **ACP Client** in the Activity Bar and click **Dots** to connect. The [extension](https://github.com/formulahendry/vscode-acp#extension-settings) logs protocol traffic by default. Set `"acp.logTraffic": false` in user settings to disable it before sharing sensitive prompts.
+
+#### Zed
+
+Open your Zed user settings (by default, `~/.config/zed/settings.json` on macOS). Add Dots as a [custom external agent](https://zed.dev/docs/ai/external-agents).
+
+```json
+{
+  "agent_servers": {
+    "Dots": {
+      "type": "custom",
+      "command": "/absolute/path/to/dots-acp",
+      "args": []
+    }
+  }
+}
+```
+
+In the **Agent Panel**, choose **Dots** from the new-thread menu.
+
+#### JetBrains IDEs
+
+In [JetBrains AI Assistant](https://www.jetbrains.com/help/ai-assistant/acp.html), open **AI Chat** and choose **Add Custom Agent** from the upper-right menu. Edit the file it opens (`~/.jetbrains/acp.json`).
+
+```json
+{
+  "agent_servers": {
+    "Dots": {
+      "command": "/absolute/path/to/dots-acp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
+```
+
+Save the file and select **Dots** in AI Chat.
+
+#### Other ACP clients
+
+Use the [ACP client directory](https://agentclientprotocol.com/get-started/clients) to find your editor’s integration. For any client that can spawn a local ACP v1 process, use the command and arguments above. No port, URL, API key, or `acp` subcommand is needed.
+
+<details>
+<summary>Building a client? Check the ACP v1 handshake without sending a prompt</summary>
+
+Run this in Terminal with the default installation path.
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' |
+  "$HOME/.local/bin/dots-acp"
+```
+
+Expect a JSON-RPC response with `id: 1`, `result.protocolVersion: 1`, and `result.agentInfo.name: "dots-acp"`. This checks process startup and protocol negotiation only.
+
+In your client, keep stdin open and exchange one JSON-RPC message per line. After initialization, handle authentication if required, send `session/new` with an absolute `cwd` and `mcpServers: []`, then use the returned `sessionId` for `session/prompt`. Display text from `session/update` notifications as it arrives. See the [ACP prompt turn specification](https://agentclientprotocol.com/protocol/v1/prompt-turn).
+
+</details>
 
 ### 3. Try a message
 
@@ -199,6 +283,40 @@ Version 0.6.1 uses ACP v1 by default. If your client supports ACP v2, you can al
 | `--acp-v2` | Pins the server to experimental ACP v2 only (rejects v1 with `-32022`). |
 
 Protocol flags are mutually exclusive. See the [ACP v2 preview notes](research/acp-v2/README.md) for details.
+
+## Frequently asked questions
+
+### Can I use ChatGPT Dots in VS Code?
+
+Yes. Install [ACP Client for VS Code](#vs-code), add the local `dots-acp` executable and open the extension’s chat panel. The extension requires Node.js 18+ even though the adapter itself has no Node.js dependency.
+
+### Can I use Dots without T3 Code?
+
+Yes. Launch `dots-acp` with no arguments for a standalone ACP v1 connection. No T3 database or provider ID is required. Existing T3 users can keep their [compatibility settings](CLIENTS.md#t3-code).
+
+### Do I need to wait for the ACP Registry listing?
+
+No. [Install the macOS release](#install) and use your client’s custom agent option. If your client only allows registry entries, you’ll need an integration that accepts local commands.
+
+### Do I need an OpenAI API key?
+
+No. Dots uses your native ChatGPT sign-in. Your account needs Dots access. [Check your setup](#1-check-your-sign-in) before starting a conversation.
+
+### Does work by my dot use my Codex allowance?
+
+According to [OpenAI’s guidance](#usage-limits), work your dot handles directly currently leaves the shared ChatGPT and Codex allowance unchanged. Separate ChatGPT or Codex tasks it starts can count toward that allowance.
+
+### Which editors can connect to ChatGPT Dots?
+
+See the setup guides for [T3 Code](#t3-code), [VS Code](#vs-code), [Zed](#zed) and [JetBrains IDEs](#jetbrains-ides). For another editor, check whether it can [launch a custom ACP v1 agent over stdio](#other-acp-clients).
+
+### Does Dots run on Windows or Linux?
+
+The adapter runs on macOS and requires ChatGPT for Mac. For remote development, check which machine actually launches the agent.
+
+### What’s the difference between ACP and MCP?
+
+ACP connects your editor to an agent. MCP connects an agent to tools and data sources. Add Dots in your editor’s ACP settings. See [supported features](#supported-features) for MCP transport and approval requirements.
 
 ## Troubleshooting
 
